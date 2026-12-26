@@ -12,8 +12,7 @@ import os
 import re
 import platform
 from storage import atomic_write, write_progress
-from digit_store import transform, DigitStore, equal_files
-import numpy as np
+import locations
 import resource_plan
 from constants import identify,CONSTANTS,compute as compute_constant
 
@@ -24,7 +23,7 @@ YCRUNCHER=find_native()
 PALETTE = ['#ef5350','#ff9e40','#f6d85d','#78cb70','#39bba0',
            '#42b9d5','#5486e8','#a67ce8','#e578b3','#e4e7ee']
 
-def compute_pi(count, method='chudnovsky', progress=None):
+def compute_pi(count, method='chudnovsky', progress=None, *, factors=None):
     """Chudnovsky binary splitting, integer square root and 32 guard digits.
 
     No float arithmetic enters the decimal result. MPFR is an independent
@@ -32,7 +31,7 @@ def compute_pi(count, method='chudnovsky', progress=None):
     """
     count = resource_plan.digit_count(count)
     if method=='compact':return compute_compact(count,progress)[0]
-    if count>20_000_000:computation_plan(count,ROOT/'data',method,'ram')
+    if count>20_000_000:computation_plan(count,locations.read().data,method,'ram')
     if progress:
         progress(.02, 'Preparing native arithmetic')
     n = count + 32
@@ -46,33 +45,62 @@ def compute_pi(count, method='chudnovsky', progress=None):
     if method != 'chudnovsky':
         raise ValueError('Unknown arithmetic engine')
     terms = n // 14 + 1
+    # Keep the power of two in each denominator implicit until it is needed.
+    # This shrinks the two largest products at every level of the tree.
     c = g.mpz(640320) ** 3 // 24
-    completed = 0
-    next_update = max(1, terms // 32)
+    shift = int(g.bit_scan1(c))
+    c >>= shift
+    interval = max(1, terms // 32)
+    pool = None
+    lanes = min(3, (getattr(os, 'process_cpu_count', os.cpu_count)() or 1)-1)
+    def multiply(left,right):
+        with g.context(allow_release_gil=True):
+            return left*right
     def split(a, b):
-        nonlocal completed, next_update
         if b-a == 1:
             if a == 0:
-                p = q = g.mpz(1)
+                return g.mpz(1),g.mpz(1),g.mpz(13591409)
+            if factors is None:
+                p = g.mpz((6*a-5)*(2*a-1)*(6*a-1))
+                q = c*(a*a*a)
+                linear = 13591409+545140134*a
             else:
-                p = g.mpz(6*a-5)*(2*a-1)*(6*a-1)
-                q = g.mpz(a)**3*c
-            t = p*(13591409+545140134*a)
-            if a & 1: t = -t
-            completed += 1
-            if progress and completed >= next_update:
-                progress(.05 + .56 * completed/terms, 'Chudnovsky · binary splitting')
-                next_update += max(1, terms//32)
-            return p,q,t
+                p, cube, linear = next(factors)
+                p = g.mpz(p)
+                q = c*cube
+            if progress and a % interval == 0:
+                progress(.05 + .56 * a/terms, 'CUDA terms · GMP splitting' if factors else 'Chudnovsky · binary splitting')
+            return p,q,p*(-linear if a & 1 else linear)
         m = (a+b)//2
         p1,q1,t1 = split(a,m)
         p2,q2,t2 = split(m,b)
-        return p1*p2,q1*q2,t1*q2+p1*t2
-    _,q,t = split(0,terms)
-    if progress: progress(.68, 'Computing integer square root')
-    root = g.isqrt(g.mpz(10005)*g.mpz(10)**(2*n))
+        if pool is not None and b-a>=8192:
+            # At the top of the tree each independent GMP multiply is large
+            # enough to pay for releasing the GIL and handing it to a thread.
+            q_future=pool.submit(multiply,q1,q2)
+            right=pool.submit(multiply,p1,t2)
+            p=pool.submit(multiply,p1,p2) if b<terms else None
+            left=multiply(t1,q2) << (shift*(b-m))
+            return p.result() if p else None,q_future.result(),left+right.result()
+        # The final P is unused, as are all its rightmost descendants.
+        return (p1*p2 if b<terms else None),q1*q2,((t1*q2) << (shift*(b-m))) + p1*t2
+
+    def scaled_root():
+        with g.context(allow_release_gil=True):
+            return g.isqrt(g.mpz(10005)*g.mpz(10)**(2*n))
+
+    if count>=100_000 and lanes:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=lanes) as pool:
+            future=pool.submit(scaled_root)
+            _,q,t=split(0,terms)
+            root=future.result()
+    else:
+        _,q,t=split(0,terms)
+        if progress:progress(.68,'Computing integer square root')
+        root=scaled_root()
     if progress: progress(.83, 'Final division and decimal conversion')
-    result = str((q*426880*root)//t)
+    result = str(((q*426880*root) << (shift*(terms-1)))//t)
     if len(result) != n+1 or not result.startswith('3141592653589793238'[:min(n+1,19)]):
         raise ArithmeticError('Pi verification failed')
     if progress: progress(.97, 'Verifying prefix and saving digits')
@@ -80,7 +108,7 @@ def compute_pi(count, method='chudnovsky', progress=None):
 
 def compute_compact(count,progress=None):
     from research.compact_engine import compute
-    admission=computation_plan(count,ROOT/'data','compact','ram')
+    admission=computation_plan(count,locations.read().data,'compact','ram')
     if not admission['launchable']:raise MemoryError(admission['message'])
     digits,stats=compute(count,progress=progress)
     if progress:progress(.94,'Compact · independent MPFR verification')
@@ -91,6 +119,7 @@ def compute_compact(count,progress=None):
     return digits,stats
 
 def letters(digits, scheme='mod26', alignment=0):
+    from digit_store import transform
     return transform(digits,'text',scheme,alignment=alignment)
 
 def binary(digits, rule='threshold'):
@@ -159,15 +188,33 @@ def find_shapes(bits, rows, widths, limit=60, progress=None, cancelled=None, bas
 
 def statistics(digits):
     if hasattr(digits,'chunks'):
+        import numpy as np
         counts=np.zeros(10,dtype=np.int64);digest=hashlib.sha256();longest={'digit':'','length':0,'position':0};offset=0;last=None;run=0
         for chunk in digits.chunks():
-            digest.update(chunk);a=np.frombuffer(chunk,dtype=np.uint8);counts+=np.bincount(a-48,minlength=10)
-            changes=np.flatnonzero(a[1:]!=a[:-1])+1
-            starts=np.concatenate(([0],changes));ends=np.concatenate((changes,[len(a)]));lengths=ends-starts
-            if len(a) and last==int(a[0]):lengths[0]+=run
-            at=int(np.argmax(lengths));nrun=int(lengths[at]);position=offset+int(ends[at])-nrun+1
-            if nrun>longest['length']:longest={'digit':str(int(a[int(starts[at])])-48),'length':nrun,'position':position}
-            run=int(lengths[-1]);last=int(a[-1]);offset+=len(a)
+            if not chunk:continue
+            digest.update(chunk)
+            a=np.frombuffer(chunk,dtype=np.uint8)
+            # Avoid expanding every byte to a native integer for bincount.
+            counts += [np.count_nonzero(a==code) for code in range(48,58)]
+            # Only materialize the boundaries of repeated runs. Random digits
+            # have far fewer repeated neighbors than individual run starts.
+            same=np.empty(len(a)+1,dtype=bool)
+            same[0]=same[-1]=False
+            np.equal(a[1:],a[:-1],out=same[1:-1])
+            edges=np.flatnonzero(same[1:]!=same[:-1])
+            starts=edges[::2]
+            ends=edges[1::2]+1
+            prefix=int(ends[0]) if len(starts) and starts[0]==0 else 1
+            joined=prefix+(run if last==int(a[0]) else 0)
+            if joined>longest['length']:
+                longest=dict(digit=chr(a[0]),length=joined,position=offset+prefix-joined+1)
+            if len(starts):
+                lengths=ends-starts
+                at=int(np.argmax(lengths))
+                if lengths[at]>longest['length']:
+                    longest=dict(digit=chr(a[starts[at]]),length=int(lengths[at]),position=offset+int(starts[at])+1)
+            run=joined if prefix==len(a) else int(lengths[-1]) if len(ends) and ends[-1]==len(a) else 1
+            last=int(a[-1]);offset+=len(a)
         n=len(digits);values=counts.tolist();entropy=-sum(v/n*math.log2(v/n) for v in values if v) if n else 0
         return {'counts':values,'entropy':entropy,'chiSquare':sum((v-n/10)**2/(n/10) for v in values) if n else 0,'longestRun':longest,'sha256':digest.hexdigest(),'count':n}
     n=len(digits)
@@ -188,7 +235,18 @@ def statistics(digits):
             'sha256':hashlib.sha256(digits).hexdigest(),'count':n}
 
 def available_memory():
-    if os.name!='nt':return 8*1024**3
+    if os.name!='nt':
+        try:
+            available = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))) * 1024
+            try:
+                group=Path('/sys/fs/cgroup')
+                limit=int((group/'memory.max').read_text())
+                available=min(available,max(0,limit-int((group/'memory.current').read_text())))
+            except (OSError,ValueError):pass
+            return available
+        except (OSError,ValueError,StopIteration):
+            try:return os.sysconf('SC_AVPHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')
+            except (OSError,ValueError,AttributeError):return 1024**3
     import ctypes
     class Status(ctypes.Structure):
         _fields_=[('length',ctypes.c_ulong),('load',ctypes.c_ulong)]+[(k,ctypes.c_ulonglong) for k in ('total','available','pageTotal','pageAvailable','virtualTotal','virtualAvailable','extra')]
@@ -199,10 +257,11 @@ def native_memory_estimate(count):return resource_plan.estimate_ram(count)
 def auto_native(count,mode='auto',memory_mib=0):
     return YCRUNCHER.exists() and (mode=='disk' or count>=2_000_000 or count*14+40*resource_plan.MIB>resource_plan.ram_budget(available_memory(),memory_mib))
 
-def computation_plan(count,folder=ROOT/'data',method='auto',mode='auto',memory_mib=0,constant='pi'):
+def computation_plan(count,folder=None,method='auto',mode='auto',memory_mib=0,constant='pi'):
     count=resource_plan.digit_count(count)
+    if folder is None:folder=locations.read().data
     constant=identify(constant)
-    if constant!='pi' and method in ('tachuspi','compact'):raise ValueError('TachusPI and Compact are pi-only; choose Auto, Exact GMP or MPFR')
+    if constant!='pi' and method in ('tachuspi','compact','cuda'):raise ValueError('TachusPI, CUDA and Compact are pi-only; choose Auto, Exact GMP or MPFR')
     if method=='auto' and not auto_native(count,mode,memory_mib):method='exact'
     if constant!='pi':
         low_disk=method in ('auto','ycruncher-low')
@@ -250,7 +309,7 @@ def compute_ycruncher_file(count,folder,progress=None,options=None,deadline=None
     options={'priority':0,**(options or {})}
     constant=identify(options.get('constant','pi'))
     plan=computation_plan(count,folder,'ycruncher-low' if options.get('lowDisk') else 'ycruncher',options.get('storageMode','auto'),options.get('memoryMiB',0),constant=constant)
-    work=folder/'native-output'/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
+    work=locations.jobs_for(folder)/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
     logfile=work/'console.log'
     request={'digits':count,'ownerPid':os.getpid(),'plan':plan,'options':options,'deadline':deadline}
     atomic_write(work/'job.json',json.dumps({'owner':'Pi Explorer scratch v1','ownerPid':os.getpid()}))
@@ -278,20 +337,21 @@ def compute_ycruncher_file(count,folder,progress=None,options=None,deadline=None
                 if proc.poll() is not None:break
                 time.sleep(.1)
         # The helper also watches its owner's lifetime, including forced exits.
-        if not proc or proc.poll() is not None:resource_plan.cleanup(work,folder/'native-output',remove_output=True)
+        if not proc or proc.poll() is not None:resource_plan.cleanup(work,locations.jobs_for(folder),remove_output=True)
         raise
     finally:
         if isinstance(proc,native_runner.ElevatedProcess):proc.close()
     log=logfile.read_text(errors='replace') if logfile.exists() else ''
     candidates=list(work.glob('*Dec*.ycd' if options.get('lowDisk') else '*Dec*.txt'))
     if not candidates or not native_runner.native_verified(log,constant,0):
-        resource_plan.cleanup(work,folder/'native-output',remove_output=True)
+        resource_plan.cleanup(work,locations.jobs_for(folder),remove_output=True)
         raise RuntimeError('y-cruncher failed: '+log[-400:])
     output=max(candidates,key=lambda p:p.stat().st_mtime)
+    from digit_store import DigitStore
     store=DigitStore(output,constant=constant)
     valid=len(store)==count;store.close()
     if not valid:
-        resource_plan.cleanup(work,folder/'native-output',remove_output=True)
+        resource_plan.cleanup(work,locations.jobs_for(folder),remove_output=True)
         raise ArithmeticError('Native output length does not match the requested precision')
     timing=re.search(r'Total Computation Time:\s+([\d.]+)',log)
     wall=re.search(r'Start-to-End Wall Time:\s+([\d.]+)',log)
@@ -299,23 +359,58 @@ def compute_ycruncher_file(count,folder,progress=None,options=None,deadline=None
 
 def compute_ycruncher(count,folder,progress=None):
     path,info=compute_ycruncher_file(count,folder,progress)
+    from digit_store import DigitStore
     store=DigitStore(path)
     try:return store[:len(store)].decode('ascii'),info['nativeSeconds']
     finally:store.close()
+
+def publish_output(output, path, cancelled):
+    import tempfile
+    import shutil
+    staged = None
+    try:
+        if output.stat().st_dev != path.parent.stat().st_dev:
+            if shutil.disk_usage(path.parent).free < output.stat().st_size + resource_plan.DISK_RESERVE:
+                raise OSError('Not enough space to publish the verified dataset')
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, suffix='.part') as dest:
+                staged = Path(dest.name)
+                with output.open('rb') as source:
+                    while block := source.read(8 * resource_plan.MIB):
+                        if cancelled():raise InterruptedError('Calculation cancelled')
+                        dest.write(block)
+            if staged.stat().st_size != output.stat().st_size:
+                raise OSError('Incomplete cross-volume copy')
+        for attempt in range(24):
+            if cancelled():raise InterruptedError('Calculation cancelled')
+            try:
+                os.replace(staged or output,path)
+                break
+            except PermissionError:
+                if attempt==23:raise
+                time.sleep(.05)
+        if staged:output.unlink()
+    finally:
+        if staged:staged.unlink(missing_ok=True)
+
 
 def worker(count, method, folder, progress_name='compute-progress.json',request_name=None):
     folder=Path(folder)
     progress_file=folder/Path(progress_name).name
     started=time.perf_counter()
+    last_write = 0
     def progress(value,message):
-        if progress_file.with_suffix('.cancel').exists():raise InterruptedError('Calculation cancelled')
-        write_progress(progress_file,value,message)
+        nonlocal last_write
+        if cancel_file.exists():raise InterruptedError('Calculation cancelled')
+        now=time.monotonic()
+        if now-last_write >= .1 or value>=.97:
+            write_progress(progress_file,value,message)
+            last_write=now
     requested=method
     packed=method=='ycruncher-low'
     request_file=folder/Path(request_name).name if request_name else None
     settings=json.loads(request_file.read_text()) if request_file and request_file.exists() else {}
     constant=identify(settings.get('constant','pi'));settings['constant']=constant
-    if constant!='pi' and method in ('tachuspi','compact'):raise ValueError('This engine is pi-only')
+    if constant!='pi' and method in ('tachuspi','compact','cuda'):raise ValueError('This engine is pi-only')
     if requested=='auto' and auto_native(count,settings.get('storageMode','auto'),settings.get('memoryMiB',0)):
         packed=bool(computation_plan(count,folder,'auto',settings.get('storageMode','auto'),settings.get('memoryMiB',0),constant=constant).get('lowDisk'))
     if packed:settings['lowDisk']=True;method='ycruncher'
@@ -330,13 +425,14 @@ def worker(count, method, folder, progress_name='compute-progress.json',request_
         write_progress(progress_file,.02,'Windows approval needed for disk-backed blocks' if plan.get('requiresElevation') else 'Starting native calculator',nativeJob=work.name,resourcePlan=plan,progressKind='phase')
     if method=='auto': method='ycruncher' if auto_native(count,settings.get('storageMode','auto'),settings.get('memoryMiB',0)) else 'chudnovsky' if constant=='pi' else 'exact'
     if method=='chudnovsky' and constant!='pi':method='exact'
-    if method=='compact' and settings.get('storageMode')=='disk':raise ValueError('The compact engine is currently RAM-only')
+    if method in ('compact','cuda') and settings.get('storageMode')=='disk':raise ValueError('This engine is currently RAM-only')
     if settings.get('storageMode')=='disk' and method!='tachuspi':method='ycruncher'
     native_seconds=None
     fallback=None
     path=resource_plan.dataset_path(folder,count,'mpt' if method=='tachuspi' else packed,constant=constant)
     info={}
     if method in ('ycruncher','tachuspi'):
+        from digit_store import DigitStore, equal_files
         try:
             if method=='tachuspi':
                 import tachuspi
@@ -357,28 +453,25 @@ def worker(count, method, folder, progress_name='compute-progress.json',request_
                 output,info=compute_ycruncher_file(count,folder,progress,options,cancelled=should_cancel,on_native_job=native_job)
             write_progress(progress_file,.995,'Committing verified cache',nativeJob=None,phaseProgress=None,progressKind='phase')
             if cancel_file.exists():
-                resource_plan.cleanup(output.parent,folder.resolve()/'native-output',remove_output=True)
+                resource_plan.cleanup(output.parent,locations.jobs_for(folder),remove_output=True)
                 raise InterruptedError('Calculation cancelled')
             existing=path.exists()
             if existing and not equal_files(path,output):raise ArithmeticError('Independent engines disagree with the cached digits')
-            # The verified native output is the cache. A same-volume rename
-            # avoids multiple billion-character strings and duplicate writes.
+            # Keep same-volume publication O(1), including custom folders.
             if existing:output.unlink()
-            else:
-                for attempt in range(24):
-                    try:os.replace(output,path);break
-                    except PermissionError:
-                        if attempt==23:raise
-                        time.sleep(.05)
+            else:publish_output(output,path,should_cancel)
             saved=DigitStore(path,constant=constant);file_format='tachuspi-mpt' if method=='tachuspi' else 'ycd-packed' if getattr(saved,'packed',False) else 'integer-prefix' if saved.offset else 'raw-decimal';saved.close()
             info.update(count=count,constant=constant,integerPart=CONSTANTS[constant]['integer'],method='ycruncher-low' if packed else method,seconds=time.perf_counter()-started,sha256=None,format=file_format,verifiedOutput=True,cacheManaged=True)
             atomic_write(path.with_suffix('.json'),json.dumps(info))
             resource_plan.prune_cache(folder,keep=(path.name,settings.get('protectedCache',''),'pi-5000000.txt'))
             write_progress(progress_file,1,'Verified digits ready · scratch cleared',datasetFile=path.name,constant=constant);return
-        except InterruptedError:raise
+        except InterruptedError:
+            if locals().get('output') and output.exists():
+                resource_plan.cleanup(output.parent,locations.jobs_for(folder),remove_output=True)
+            raise
         except Exception as error:
-            if method=='tachuspi' and locals().get('output'):
-                resource_plan.cleanup(output.parent,folder.resolve()/'native-output',remove_output=True)
+            if locals().get('output') and output.exists():
+                resource_plan.cleanup(output.parent,locations.jobs_for(folder),remove_output=True)
             if isinstance(error,(PermissionError,MemoryError)) or settings.get('storageMode')=='disk' or locals().get('native_plan',{}).get('mode')=='disk':raise
             if requested!='auto': raise
             computation_plan(count,folder,'chudnovsky' if constant=='pi' else 'exact','ram',constant=constant)
@@ -387,19 +480,49 @@ def worker(count, method, folder, progress_name='compute-progress.json',request_
             method='chudnovsky' if constant=='pi' else 'exact'
             digits=compute_constant(count,constant,method,progress)
     else:
-        if method=='compact':digits,info['compact']=compute_compact(count,progress)
+        if method=='cuda':
+            from cuda_terms import stream_terms
+            from contextlib import closing
+            device={}
+            progress(.02,'Testing PyTorch CUDA integer operations')
+            factors=stream_terms((count+32)//14+1,device,should_cancel,locations.jobs_for(folder).parent)
+            try:
+                with closing(factors):
+                    digits=compute_pi(count,progress=progress,factors=factors)
+                info['accelerator']=device
+            except InterruptedError:raise
+            except (RuntimeError,OSError,ValueError,ArithmeticError,StopIteration) as error:
+                if should_cancel():raise InterruptedError('Calculation cancelled')
+                fallback='CUDA unavailable · '+str(error)
+                method='chudnovsky'
+                progress(.02,'CUDA unavailable · using GMP')
+                digits=compute_pi(count,progress=progress)
+        elif method=='compact':digits,info['compact']=compute_compact(count,progress)
         else:digits=compute_constant(count,constant,method,progress)
+    if should_cancel():raise InterruptedError('Calculation cancelled')
+    digest=hashlib.sha256()
     if path.exists():
+        from digit_store import DigitStore
         previous=DigitStore(path,constant=constant)
         try:
-            if len(previous)!=len(digits) or any(previous[i:i+4*1024*1024]!=digits[i:i+4*1024*1024].encode('ascii') for i in range(0,len(digits),4*1024*1024)):raise ArithmeticError('Independent engines disagree with the cached digits')
+            if len(previous)!=len(digits):raise ArithmeticError('Cached precision mismatch')
+            for i in range(0,len(digits),4*resource_plan.MIB):
+                if should_cancel():raise InterruptedError('Calculation cancelled')
+                block=digits[i:i+4*resource_plan.MIB].encode('ascii')
+                if previous[i:i+len(block)]!=block:
+                    raise ArithmeticError('Independent engines disagree with the cached digits')
+                digest.update(block)
         finally:previous.close()
-    else:atomic_write(path,digits,encoding='ascii')
+    else:
+        from storage import write_digits
+        write_digits(path,digits,digest,should_cancel)
     info.update(count=count,constant=constant,integerPart=CONSTANTS[constant]['integer'],method=method,seconds=time.perf_counter()-started,
-          nativeSeconds=native_seconds,fallback=fallback,sha256=hashlib.sha256(digits.encode()).hexdigest(),cacheManaged=True)
+          nativeSeconds=native_seconds,fallback=fallback,sha256=digest.hexdigest(),cacheManaged=True)
     atomic_write(path.with_suffix('.json'),json.dumps(info))
     resource_plan.prune_cache(folder,keep=(path.name,settings.get('protectedCache',''),'pi-5000000.txt'))
     write_progress(progress_file,1,'Ready to explore',datasetFile=path.name,constant=constant)
 
 if __name__=='__main__':
+    # constants.compute imports engine for pi. Reuse this module in CLI workers.
+    sys.modules.setdefault('engine',sys.modules[__name__])
     worker(int(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4] if len(sys.argv)>4 else 'compute-progress.json',sys.argv[5] if len(sys.argv)>5 else None)

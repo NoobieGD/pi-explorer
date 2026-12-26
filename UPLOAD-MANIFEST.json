@@ -1,10 +1,10 @@
 {
-  "version": "1.1.3",
+  "version": "1.1.4",
   "files": [
     {
       "file": ".gitignore",
-      "bytes": 754,
-      "sha256": "674146eabd827635bfe54a59cae72617b8085ea26861d56d7e71455228e1a6b9"
+      "bytes": 802,
+      "sha256": "d0d5e2dbcbfe488751c5907801d3f5ab37198295b4c5d9cbcb85677e3014aeaf"
     },
     {
       "file": "Benchmark 1 Billion.cmd",
@@ -23,13 +23,13 @@
     },
     {
       "file": "HTML Version/READ ME.txt",
-      "bytes": 1944,
-      "sha256": "d38b6115f1d3a0eee2ba58b102a5ed5afdd2f2da40d7928a575d065b428d4fda"
+      "bytes": 2173,
+      "sha256": "a2d0a0a1c6b62033bba229395c5fc5bab386ef92d883d9a1d56f4c84d9911889"
     },
     {
       "file": "HTML Version/index.html",
-      "bytes": 5257349,
-      "sha256": "1300756aff473efa265419366f00245f519a2f726cf1205a3c09cb2191b551cd"
+      "bytes": 5267966,
+      "sha256": "92973d6686c809ec6437f9b758d449fca26539d00dec64b8de6bf4e861f14dfb"
     },
     {
       "file": "LAUNCHER-FIX.md",
@@ -53,8 +53,8 @@
     },
     {
       "file": "README.md",
-      "bytes": 1656,
-      "sha256": "5777b0887f467c5a12bda93c1b41bfb129576d3250c396c9cb7ebe9724535091"
+      "bytes": 4592,
+      "sha256": "952d031c923f763857775c58c5ad6444631974923d240d4d2b5cd152926166fc"
     },
     {
       "file": "README.txt",
@@ -72,9 +72,19 @@
       "sha256": "e0957ab0db7b7a34b469105ec4e04b465d6488357e55cb1ef4ed37388b6daa49"
     },
     {
+      "file": "RELEASE-v1.1.4.md",
+      "bytes": 3874,
+      "sha256": "771df0da577a95696036b864a03164e879119cfd5e224acca81a31fd1ac8dc3d"
+    },
+    {
       "file": "Run tests.cmd",
       "bytes": 446,
       "sha256": "6390bba60d6604df3d060f13a1fa3c3a5e8dd68e47b32b12245d8f26a6c51e70"
+    },
+    {
+      "file": "Select CUDA Python.cmd",
+      "bytes": 446,
+      "sha256": "1cd0afc329970171d15a02c9d31266d9b06e9e1990b5ce110d7404dbfe827eaa"
     },
     {
       "file": "Setup Pi Explorer.cmd",
@@ -103,8 +113,8 @@
     },
     {
       "file": "app/app.js",
-      "bytes": 44526,
-      "sha256": "764913f20dded0e0268dfafa5a1c31350926e8ae42b18aeda8f5cdf16e3b6b1c"
+      "bytes": 47802,
+      "sha256": "f844c1765b19b1ed4edf9e96308f0d138a924148e5b5f24669350fb8e22f4190"
     },
     {
       "file": "app/compute-live.js",
@@ -123,13 +133,13 @@
     },
     {
       "file": "app/index.html",
-      "bytes": 14822,
-      "sha256": "59ea2304ebb6cceaaa771b7d5fdde9a1dc459db4e0c08f14556dd11e974e636b"
+      "bytes": 16440,
+      "sha256": "5c0e17b21ee4501def60a4967caaff4e8eaf91f55d7d63214a45b36935ea4822"
     },
     {
       "file": "app/live.css",
-      "bytes": 3047,
-      "sha256": "9c6c1062e02a3f6bea63c20a29139a2277eea3e1295359363ce2d63ea103ffdf"
+      "bytes": 4080,
+      "sha256": "fc8343729dbab4a0de03a324fe3832fbd7c098d476820bde8f5bf0b856d76afe"
     },
     {
       "file": "app/pi-explorer.ico",
@@ -203,8 +213,8 @@
     },
     {
       "file": "benchmarks/billion.py",
-      "bytes": 3716,
-      "sha256": "e688570d21ea1358decb37294525493a10c57aa23e9e9dc9a0f247c588a58dc5"
+      "bytes": 3712,
+      "sha256": "c1b4c39b1b70347175fcbb28b8d3988d53dd2c38418fe58d1caf216fb33de30c"
     },
     {
       "file": "benchmarks/irrational-constants-2026-10-28.json",
@@ -213,13 +223,13 @@
     },
     {
       "file": "benchmarks/run_performance.py",
-      "bytes": 3040,
-      "sha256": "63ab1b0b0a8866d172d7a37e87b16ebf3625f175213e90c1694869bdb99794c0"
+      "bytes": 3107,
+      "sha256": "06039f7c52be519e86c7a88b06badba91f60245357cd9eb96283fdb3fcb91d8f"
     },
     {
       "file": "benchmarks/scan_speed.py",
-      "bytes": 3002,
-      "sha256": "8ee07dfde8f5803de243c4362ad57fb253905cafdc71970de66277c84427a659"
+      "bytes": 3577,
+      "sha256": "03df1969dafafa4a2915407ba48f2ee6a242e9a4ad6d6b2444d6a6ca0fe61c50"
     },
     {
       "file": "benchmarks/search-v1.1.3.json",
@@ -228,13 +238,18 @@
     },
     {
       "file": "benchmarks/tune_native.py",
-      "bytes": 6321,
-      "sha256": "9002d2132d2a18b397acafc2f429f021dc9c72f8c49157d72ba65ce4b63ed8f5"
+      "bytes": 6309,
+      "sha256": "5dfd0ec0952fcf0c2b07616e005ea763e76af1e405700b477acddd89ca4d348d"
     },
     {
       "file": "constants.py",
-      "bytes": 5304,
-      "sha256": "b935b6841ebdf1c937c410d70c9130527db0eeadd6847a31fdd59dc08f4dddaa"
+      "bytes": 5319,
+      "sha256": "109d6256594d41b03a826f0c5a1fb03c8d61ee70f4f21521d6fae5b2b3de426c"
+    },
+    {
+      "file": "cuda_terms.py",
+      "bytes": 7085,
+      "sha256": "bc8b4e5edbf0a5585694784abaf5f943e840cc9849c63c01759d59f5b6ed85d9"
     },
     {
       "file": "digit_store.py",
@@ -243,8 +258,8 @@
     },
     {
       "file": "engine.py",
-      "bytes": 24722,
-      "sha256": "2ff8fcdce135389dd9bf087ba45a6db9f889e0de4f01f3d22933e312c88c41fc"
+      "bytes": 30628,
+      "sha256": "d4612a18945a6cc01fa0425be028316ce89df9c3140959661bd2fd1038834cc1"
     },
     {
       "file": "examples/color-canvas.png",
@@ -258,13 +273,18 @@
     },
     {
       "file": "fast_search.py",
-      "bytes": 11757,
-      "sha256": "fb308d098cb6212f706c69d36814bfb0a06607038570bdd9e9c28c2b7fdb6800"
+      "bytes": 11793,
+      "sha256": "6f0180363b93543374ae71a35020fca69d43946819ae89ac5c3dd9153fb56317"
     },
     {
       "file": "live_progress.py",
       "bytes": 8453,
       "sha256": "d46a47f719003ec719079f581cc7e40ce9fd1a6c64fdb33d42dde5ccb3ed333a"
+    },
+    {
+      "file": "locations.py",
+      "bytes": 3443,
+      "sha256": "1cb97996c7065083a7441a116ee8ad023d622afeb9fa430a3059c8907cd0ee08"
     },
     {
       "file": "mpt_store.py",
@@ -288,18 +308,18 @@
     },
     {
       "file": "native_runner.py",
-      "bytes": 14814,
-      "sha256": "28e9ffdb5a3278adcd082c31730d36107f19ba8cc0dd2f60e35d417442a59f38"
+      "bytes": 14868,
+      "sha256": "24e34741ea6b0f5594d635a1ef685fcee964614ef5bf9d708ea9c30f347ed6d7"
     },
     {
       "file": "portable/portable-bridge.js",
-      "bytes": 9029,
-      "sha256": "09884e39ea1d6eb4ea4d5e293c0a56826b79bf173bc10e1cbafdd28fd437d22f"
+      "bytes": 9126,
+      "sha256": "cbd610e36d543a619afa8a65bffa7e64f049418497d29c19c4e60979ea6b9d8f"
     },
     {
       "file": "portable/portable-engine.js",
-      "bytes": 13315,
-      "sha256": "38d5bb0fba83d711274036656fd72227c1e138e6f60739ac892c7e27ca9e35b9"
+      "bytes": 17931,
+      "sha256": "20fd61bbc51a15ecf5455f3c8c36d620db800b8aef8e23cb38753c05dfaf9c74"
     },
     {
       "file": "requirements.txt",
@@ -328,18 +348,18 @@
     },
     {
       "file": "resource_plan.py",
-      "bytes": 7295,
-      "sha256": "50d750873afeb007bd1e7f8d8f5e8b632af38ac59f3533ac19127c02227ed422"
+      "bytes": 8167,
+      "sha256": "5cb1fc4551977f2ed7b237e12821d4073cd3c55bef34c1a00b051df8a9c8d22a"
     },
     {
       "file": "server.py",
-      "bytes": 26138,
-      "sha256": "e42eadb7b1a3776d90a78d39063e3e547087130942270a214d9aa58845606034"
+      "bytes": 30286,
+      "sha256": "b63a3909fe3a0ae536eb3e4307b9910e099271902303b35da01209391bfae3d4"
     },
     {
       "file": "storage.py",
-      "bytes": 1121,
-      "sha256": "0e20d62dbeb35eddcfbbb13303bc6f4f37923cc75da2109dfd5ecd5652706a2d"
+      "bytes": 1882,
+      "sha256": "196f6ec37c5e6f7b6fc764cc7bd5fef4dae1462c2709e2031451afe6f10a5794"
     },
     {
       "file": "stream_search.py",
@@ -348,8 +368,8 @@
     },
     {
       "file": "tachuspi.py",
-      "bytes": 8818,
-      "sha256": "a62f8ba44ec65e2a63da8ca09d2d62e2000ccdab829fad68566a0143d8e7508a"
+      "bytes": 8587,
+      "sha256": "002de6f2a78c05e9691a93bbff64fc267233e0192dbeb64770778d95ee862ffb"
     },
     {
       "file": "tests/client-session.test.cjs",
@@ -437,6 +457,11 @@
       "sha256": "ac8e516a0fbe9386b489ae8796889bf74aa46dd31b79e7559114e1d29bb4aac3"
     },
     {
+      "file": "tests/test_release_114.py",
+      "bytes": 7197,
+      "sha256": "208052a4e8f461390271071ab73b2cf84127041b9397bd1f6b4676f789b385ec"
+    },
+    {
       "file": "tests/test_resources.py",
       "bytes": 6935,
       "sha256": "7c1ed83f36ba58141be704fd2644471843dc2983d1993dba12428bc18884ed44"
@@ -467,9 +492,14 @@
       "sha256": "d11f354634d5e54f559d41a67a33b4912962ca7780e2e14a22cb7e5618490336"
     },
     {
+      "file": "tests/webgpu.test.cjs",
+      "bytes": 1808,
+      "sha256": "fe498128f23f2fd4873758dff6fbe4fc24a316fc0ea6154ebcd9a9919f997dc5"
+    },
+    {
       "file": "tools/build_html.py",
-      "bytes": 8389,
-      "sha256": "aaf7dffde52f199c4260f5278c2fe3fcd41c3eb0b488b246bd28fa78f7bedfdb"
+      "bytes": 8768,
+      "sha256": "267c797f18602fa31d3e60776b3c585782b0f8b298aee0010a8cd1de5c2a55c0"
     },
     {
       "file": "tools/build_scan.ps1",
@@ -498,8 +528,8 @@
     },
     {
       "file": "tools/source_launcher.ps1",
-      "bytes": 4328,
-      "sha256": "7656c4116d8c36d0e71b5b35b7bf56de75a6b72407ab6e7886c0bc6700d9cbf4"
+      "bytes": 4414,
+      "sha256": "62d797388d67e8b8a0bec77f5b800fc46e3cc0d88f8ab8a29c11e77a3dc54977"
     },
     {
       "file": "tools/upgrade_viewport.py",
@@ -559,6 +589,6 @@
   ],
   "excludedDataAndInstalledRuntimes": true,
   "pythonSyntaxChecked": true,
-  "launcherRevision": "2026-10-28-python-detection",
-  "nativeStartupRevision": "2026-10-29"
+  "launcherRevision": "1.1.4-cuda-selector",
+  "nativeStartupRevision": "1.1.4-configurable-storage"
 }

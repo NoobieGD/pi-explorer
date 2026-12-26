@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from storage import atomic_write
 import engine
+import locations
 from digit_store import DigitStore,unit_step
 import numpy as np
 from stream_search import search_sequence,search_shapes
@@ -14,7 +15,10 @@ import fast_search
 from constants import identify,CONSTANTS,infer
 
 ROOT=Path(__file__).resolve().parent
-DATA=ROOT/'data'; DATA.mkdir(exist_ok=True)
+PATHS=locations.read(ROOT)
+DATA=PATHS.data
+try:DATA.mkdir(parents=True,exist_ok=True)
+except OSError:pass  # Allow changing an unavailable drive in the UI.
 INSTALLATION_ID=hashlib.sha256(str(ROOT.resolve()).casefold().encode()).hexdigest()[:20]
 TOKEN=secrets.token_urlsafe(24)
 LOCK=threading.RLock()
@@ -26,17 +30,65 @@ JOBS=OrderedDict()
 PROCESS=None
 ACTIVE_CANCEL=None
 
-def load_file(path):
-    global DIGITS
+def preferred_dataset(folder):
+    files = [p for p in folder.iterdir()
+             if p.suffix in ('.txt', '.ycd', '.mpt') and p.stem.partition('-')[0] in CONSTANTS
+             and p.stem.partition('-')[2].isdigit() and p.is_file() and not p.is_symlink()]
+    try:
+        active = json.loads((folder/'active-dataset.json').read_text(encoding='utf-8'))['file']
+        if isinstance(active, str) and folder/active in files:
+            return folder/active
+    except (OSError,ValueError,KeyError,TypeError):
+        pass
+    return max(files, key=lambda p:int(p.stem.partition('-')[2]), default=None)
+
+
+def change_locations(payload):
+    global PATHS, DATA, DIGITS
+    paths = locations.parse(payload, ROOT)
+    with LOCK:
+        if STATE['busy'] or any(job['status']=='running' for job in JOBS.values()):
+            raise ValueError('Wait for the current calculation or search to finish.')
+        paths.prepare()
+        changed = paths.data != DATA
+        selected = preferred_dataset(paths.data) if changed else None
+        loaded = read_file(selected) if selected else None
+        locations.save(paths, ROOT)
+        PATHS, DATA = paths, paths.data
+        if changed:
+            DIGITS = b''
+            DERIVED.clear()
+            JOBS.clear()
+            fast_search.clear_cache()
+            STATE.clear()
+            STATE.update(count=0,constant='pi',integerPart=3,busy=False,progress=0,
+                         message='Ready',method='auto',seconds=0,datasetId=secrets.token_hex(8))
+            if loaded:
+                activate(*loaded)
+                STATE['datasetId']=secrets.token_hex(8)
+        return paths.public()
+
+
+def read_file(path):
     meta=path.with_suffix('.json')
-    info=json.loads(meta.read_text()) if meta.exists() else {}
-    constant=infer(path,info.get('constant'));value=DigitStore(path,constant=constant)
+    info=json.loads(meta.read_text(encoding='utf-8')) if meta.exists() else {}
+    constant=infer(path,info.get('constant'))
+    value=DigitStore(path,constant=constant)
+    return value,constant,info
+
+
+def activate(value,constant,info):
+    global DIGITS
     with LOCK:
         DIGITS=value;DERIVED.clear();fast_search.clear_cache()
-        meta=path.with_suffix('.json')
-        info=json.loads(meta.read_text()) if meta.exists() else {}
         STATE.update(count=len(value),constant=constant,integerPart=CONSTANTS[constant]['integer'],datasetId=value.version,seconds=info.get('seconds',0),nativeSeconds=info.get('nativeSeconds'),method=info.get('method','imported'),
                      message='Ready to explore',progress=1,resourcePlan=info.get('resourcePlan'))
+        STATE.update(accelerator=info.get('accelerator'),fallback=info.get('fallback'))
+
+def load_file(path):
+    loaded=read_file(path)
+    constant=loaded[1]
+    activate(*loaded)
     atomic_write(DATA/'active-dataset.json',json.dumps({'file':path.name,'constant':constant}))
 
 def compute_job(count,method,force=False,settings=None):
@@ -77,7 +129,9 @@ def compute_job(count,method,force=False,settings=None):
                     with LOCK: STATE.update(info)
                     progress_stamp=stamp
             except (OSError,ValueError): pass
-            time.sleep(.15)
+            # Wake as soon as the worker exits, even for very short runs.
+            try:p.wait(timeout=.15)
+            except subprocess.TimeoutExpired:pass
         error_reader.join(timeout=3)
         p.stderr.close()
         code=p.returncode
@@ -98,7 +152,10 @@ def compute_job(count,method,force=False,settings=None):
     except Exception as e:
         with LOCK: STATE.update(busy=False,error=str(e),message='Computation failed: '+str(e))
     finally:
-        with LOCK: PROCESS=None;ACTIVE_CANCEL=None
+        with LOCK:
+            if PROCESS is locals().get('p'):
+                PROCESS=None
+                ACTIVE_CANCEL=None
         for temporary in (locals().get('progress_file'),locals().get('request_file')):
             if temporary:
                 try:temporary.unlink(missing_ok=True);temporary.with_suffix('.cancel').unlink(missing_ok=True)
@@ -152,6 +209,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     disable_nagle_algorithm=True
     def log_message(self,*a): pass
+    def handle(self):
+        # A browser can close an idle keep-alive socket between requests.
+        try:super().handle()
+        except (ConnectionResetError,ConnectionAbortedError,BrokenPipeError):pass
     def reject_post(self,value,status):
         # Windows can reset a socket closed with unread POST bytes, discarding
         # the session-expired response. Drain small UI commands before closing.
@@ -173,27 +234,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         if self.close_connection:self.send_header('Connection','close')
         self.end_headers();self.wfile.write(body)
+    def local_host(self):
+        return self.headers.get('Host','').split(':')[0].lower() in ('localhost','127.0.0.1')
     def do_GET(self):
+        if not self.local_host():return self.send({'error':'Local requests only'},403)
         parsed=urlparse(self.path);p=parsed.path;qs=parse_qs(parsed.query)
         try:
             if p=='/api/status':
-                with LOCK: result=dict(STATE)
+                with LOCK: result=dict(STATE);jobs=PATHS.jobs if PATHS.data==DATA else DATA/'native-output'
                 if result.get('busy') and result.get('startedAt'):result['elapsed']=time.perf_counter()-result['startedAt']
                 if result.get('busy') and result.get('nativeJob'):
                     try:
-                        work=engine.resource_plan.checked_job(DATA/'native-output'/result['nativeJob'],DATA/'native-output')
+                        work=engine.resource_plan.checked_job(jobs/result['nativeJob'],jobs)
                         live=json.loads((work/'telemetry.json').read_text(encoding='utf-8'))
                         live['ageSeconds']=max(0,time.time()-live['updatedAt'])
                         result.update(telemetry=live,progress=live['overallEstimate'],message=live['phaseLabel'])
                     except (OSError,ValueError,KeyError):pass
                 result.update(constants=[{'id':key,**value} for key,value in CONSTANTS.items()],token=TOKEN,engine=engine.g.mp_version(),maxDigits=engine.MAX_DIGITS,maxInlineImportBytes=max(65536,engine.available_memory()//8))
                 return self.send(result)
+            if p=='/api/locations':return self.send(PATHS.public())
             if p=='/api/plan':
                 count=engine.resource_plan.digit_count(qs.get('count',['5000000'])[0]);method=qs.get('method',['auto'])[0]
                 constant=identify(qs.get('constant',['pi'])[0])
                 mode=qs.get('storageMode',['auto'])[0];memory=int(qs.get('memoryMiB',['0'])[0]);force=qs.get('force',['false'])[0]=='true'
-                if method not in ('auto','ycruncher','ycruncher-low','tachuspi','chudnovsky','exact','mpfr','compact'):raise ValueError('Unknown arithmetic engine')
-                if constant!='pi' and method in ('tachuspi','compact'):raise ValueError('This engine supports pi only')
+                if method not in ('auto','ycruncher','ycruncher-low','tachuspi','chudnovsky','exact','mpfr','compact','cuda'):raise ValueError('Unknown arithmetic engine')
+                if constant!='pi' and method in ('tachuspi','compact','cuda'):raise ValueError('This engine supports pi only')
                 target=engine.resource_plan.dataset_path(DATA,count,'mpt' if method=='tachuspi' else method=='ycruncher-low',constant=constant);meta=target.with_suffix('.json')
                 cached=target.exists() and not force and (method=='auto' or (meta.exists() and json.loads(meta.read_text()).get('method')==method))
                 if cached:return self.send({'mode':'cache','digits':count,'ramBudgetBytes':0,'peakDiskBytes':0,'outputBytes':target.stat().st_size,'requiresElevation':False})
@@ -218,17 +283,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not store:return self.send({'data':'','total':0,'rows':0,'cols':0})
                 started=time.perf_counter();data,total=store.tile(grid_width,row_start,col_start,rows,cols,row_step,col_step,qs.get('mode',['digits'])[0],qs.get('scheme',['mod26'])[0],qs.get('rule',['threshold'])[0],q('alignment',0))
                 return self.send({'data':data.decode('ascii'),'total':total,'rows':rows,'cols':cols,'rowStart':row_start,'colStart':col_start,'rowStep':row_step,'colStep':col_step,'conversionSeconds':time.perf_counter()-started})
-            if p=='/api/stats': return self.send(engine.statistics(DIGITS))
+            if p=='/api/stats':
+                with LOCK:store=DIGITS
+                return self.send(engine.statistics(store))
             if p.startswith('/api/job/'):
                 job=JOBS.get(p.split('/')[-1])
                 return self.send({k:v for k,v in job.items() if k!='cancel'} if job else {'error':'Search not found'},200 if job else 404)
             if p=='/api/export':
                 with LOCK:store=DIGITS
                 if not store:return self.send(b'3.',kind='text/plain')
-                self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.send_header('Content-Disposition',f'attachment; filename="{getattr(store,'constant','pi')}-{len(store)}-decimal-places.txt"');self.send_header('Content-Length',str(len(store)+2));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(str(getattr(store,'integerPart',3)).encode()+b'.')
+                self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.send_header('Content-Disposition',f'attachment; filename="{store.constant}-{len(store)}-decimal-places.txt"');self.send_header('Content-Length',str(len(store)+2));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(str(getattr(store,'integerPart',3)).encode()+b'.')
                 for chunk in store.chunks():self.wfile.write(chunk)
                 return
-            if p=='/api/health': return self.send({'app':'Pi Explorer','version':'1.1.3','installationId':INSTALLATION_ID,'scanner':fast_search.features()})
+            if p=='/api/health': return self.send({'app':'Pi Explorer','version':'1.1.4','installationId':INSTALLATION_ID,'scanner':fast_search.features()})
+            if p=='/browser':
+                return self.send((ROOT/'HTML Version/index.html').read_bytes(),kind='text/html; charset=utf-8')
             if p=='/favicon.ico': return self.send(b'',kind='image/x-icon')
             file=ROOT/'app'/('index.html' if p=='/' else p.lstrip('/'))
             if not file.resolve().is_relative_to((ROOT/'app').resolve()) or not file.is_file():
@@ -243,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             origin=self.headers.get('Origin','')
             host=self.headers.get('Host','')
-            if origin and origin!=f'http://{host}':
+            if not self.local_host() or (origin and origin!=f'http://{host}'):
                 return self.reject_post({'error':'Local requests only'},403)
             if self.headers.get('X-Pi-Token')!=TOKEN:
                 # The request body has not been consumed. Close this connection
@@ -254,20 +323,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection=True
                 return self.send({'error':'This inline upload exceeds the current RAM budget. For large digit files, place pi-<count>.txt in the app data folder and reopen the app.'},413)
             payload=json.loads(self.rfile.read(length) or b'{}')
+            if self.path=='/api/locations':
+                return self.send(change_locations(payload))
+            if self.path=='/api/choose-folder':
+                result=subprocess.run([sys.executable,str(ROOT/'locations.py')],capture_output=True,
+                                      creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+                if result.returncode:raise ValueError('Folder picker unavailable. Enter an absolute path instead.')
+                return self.send({'folder':json.loads(result.stdout)})
+            if self.path=='/api/save-capture':
+                import base64
+                folder=PATHS.exports
+                if not folder:raise ValueError('Choose an export directory first')
+                png=base64.b64decode(payload['png'],validate=True)
+                if not png.startswith(b'\x89PNG\r\n\x1a\n'):raise ValueError('Invalid PNG')
+                path=folder/f'pi-explorer-{time.time_ns()}.png'
+                with path.open('xb') as stream:stream.write(png)
+                return self.send({'file':str(path)})
+            if self.path=='/api/save-export':
+                with LOCK:store,folder=DIGITS,PATHS.exports
+                if not store:raise ValueError('Compute or import digits first')
+                if not folder:return self.send({'download':True})
+                return self.send({'file':str(locations.export_digits(store,folder))})
             if self.path=='/api/compute':
                 count=engine.resource_plan.digit_count(payload.get('count',1_000_000));method=payload.get('method','auto')
                 constant=identify(payload.get('constant','pi'))
-                if method not in ('auto','ycruncher','ycruncher-low','tachuspi','chudnovsky','exact','mpfr','compact'): raise ValueError('Unknown arithmetic engine')
-                if constant!='pi' and method in ('tachuspi','compact'):raise ValueError('This engine supports pi only')
-                target=engine.resource_plan.dataset_path(DATA,count,'mpt' if method=='tachuspi' else method=='ycruncher-low',constant=constant)
-                settings={'constant':constant,'storageMode':payload.get('storageMode','auto'),'memoryMiB':int(payload.get('memoryMiB',0))}
-                settings['serverPid']=os.getpid()
-                if hasattr(DIGITS,'path'):settings['protectedCache']=DIGITS.path.name
-                meta=target.with_suffix('.json')
-                cached=target.exists() and not payload.get('force') and (method=='auto' or (meta.exists() and json.loads(meta.read_text()).get('method')==method))
-                plan={'mode':'cache'} if cached else engine.computation_plan(count,DATA,method,settings['storageMode'],settings['memoryMiB'],constant=constant)
-                if plan.get('launchable') is False:raise MemoryError(plan['message'])
+                if method not in ('auto','ycruncher','ycruncher-low','tachuspi','chudnovsky','exact','mpfr','compact','cuda'): raise ValueError('Unknown arithmetic engine')
+                if constant!='pi' and method in ('tachuspi','compact','cuda'):raise ValueError('This engine supports pi only')
                 with LOCK:
+                    target=engine.resource_plan.dataset_path(DATA,count,'mpt' if method=='tachuspi' else method=='ycruncher-low',constant=constant)
+                    settings={'constant':constant,'storageMode':payload.get('storageMode','auto'),'memoryMiB':int(payload.get('memoryMiB',0))}
+                    settings['serverPid']=os.getpid()
+                    if hasattr(DIGITS,'path'):settings['protectedCache']=DIGITS.path.name
+                    meta=target.with_suffix('.json')
+                    cached=target.exists() and not payload.get('force') and (method=='auto' or (meta.exists() and json.loads(meta.read_text()).get('method')==method))
+                    plan={'mode':'cache'} if cached else engine.computation_plan(count,DATA,method,settings['storageMode'],settings['memoryMiB'],constant=constant)
+                    if plan.get('launchable') is False:raise MemoryError(plan['message'])
                     if STATE['busy']: return self.send({'error':'A computation is already running'},409)
                     STATE.update(busy=True,targetConstant=constant,progress=0,message='Starting compact exact engine' if method=='compact' else 'Starting disk-backed blocks' if plan['mode']=='disk' else 'Starting native engine',error=None,cancelled=False,target=count,startedAt=time.perf_counter(),cacheHit=False,resourcePlan=plan,nativeJob=None,telemetry=None,phaseProgress=None,progressKind=None)
                 threading.Thread(target=compute_job,args=(count,method,bool(payload.get('force')),settings),daemon=True).start()
@@ -278,8 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                     if ACTIVE_CANCEL:ACTIVE_CANCEL.touch()
                 return self.send({'ok':True})
             if self.path=='/api/search':
-                if not DIGITS: raise ValueError('Compute or import digits first')
                 with LOCK:
+                    if not DIGITS: raise ValueError('Compute or import digits first')
                     if sum(j['status']=='running' for j in JOBS.values())>=2: return self.send({'error':'Wait for the current searches'},409)
                     job={'id':secrets.token_hex(6),'status':'running','progress':0,'message':'Preparing search','cancel':False}
                     JOBS[job['id']]=job
@@ -308,8 +398,8 @@ class Handler(BaseHTTPRequestHandler):
                             if any(previous[i:i+4*1024*1024]!=text[i:i+4*1024*1024].encode('ascii') for i in range(0,len(text),4*1024*1024)):raise ValueError('This file disagrees with the cached digits')
                         finally:previous.close()
                     else:
-                        path.write_text(text,encoding='ascii')
-                        path.with_suffix('.json').write_text(json.dumps({'constant':constant,'integerPart':spec['integer'],'method':'imported (prefix checked)','seconds':0}))
+                        atomic_write(path,text,encoding='ascii')
+                        atomic_write(path.with_suffix('.json'),json.dumps({'constant':constant,'integerPart':spec['integer'],'method':'imported (prefix checked)','seconds':0}))
                     load_file(path)
                 return self.send({'ok':True,'count':len(text)})
             if self.path=='/api/shutdown':
@@ -368,19 +458,17 @@ def main():
             except OSError:continue
         args.port=candidate;break
     else:raise RuntimeError('No free local app port. Close unused app instances and try again.')
-    engine.resource_plan.cleanup_abandoned(DATA)
-    files=[p for constant in CONSTANTS for suffix in ('txt','ycd','mpt') for p in DATA.glob(f'{constant}-*.{suffix}')]
-    preferred=None
     try:
-        active=json.loads((DATA/'active-dataset.json').read_text())['file']
-        if Path(active).name==active and DATA/active in files:preferred=DATA/active
-    except (OSError,ValueError,KeyError):pass
-    if files:
-        try: load_file(preferred or max(files,key=lambda f:int(f.stem.split('-')[-1]) if f.stem.split('-')[-1].isdigit() else f.stat().st_size))
-        except Exception: traceback.print_exc()
+        PATHS.prepare()
+        engine.resource_plan.cleanup_abandoned(DATA)
+        selected=preferred_dataset(DATA)
+        if selected:load_file(selected)
+    except (OSError,ValueError) as error:
+        STATE.update(message='Check storage folders',error=str(error))
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     print(f'Pi Explorer · http://127.0.0.1:{args.port}',flush=True)
-    (DATA/'server.json').write_text(json.dumps({'pid':os.getpid(),'port':args.port}))
+    try:atomic_write(DATA/'server.json',json.dumps({'pid':os.getpid(),'port':args.port}))
+    except OSError:pass
     if not args.no_browser: threading.Timer(.35,open_window,args=(f'http://127.0.0.1:{args.port}',)).start()
     try: server.serve_forever()
     finally:

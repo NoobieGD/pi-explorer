@@ -55,8 +55,8 @@ def compute(count,value='pi',method='exact',progress=None):
         return compute_pi(count,'chudnovsky' if method in ('exact','auto') else method,progress)
     if method not in ('auto','exact','chudnovsky','mpfr'):raise ValueError('This engine is pi-only; choose Auto, Exact GMP or MPFR')
     if count>20_000_000:
-        from engine import computation_plan,ROOT
-        computation_plan(count,ROOT/'data','mpfr' if method=='mpfr' else 'exact','ram',constant=value)
+        from engine import computation_plan,locations
+        computation_plan(count,locations.read().data,'mpfr' if method=='mpfr' else 'exact','ram',constant=value)
     if progress:progress(.02,'Preparing '+CONSTANTS[value]['label'])
     if method=='mpfr':return mpfr_digits(count,value,progress)
     if value!='e':

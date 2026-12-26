@@ -1,4 +1,5 @@
 """Conservative RAM/disk plans and cleanup restricted to owned scratch jobs."""
+import locations
 import json,os,re,shutil,time,stat
 from pathlib import Path
 
@@ -34,6 +35,24 @@ def dataset_path(folder,count,packed=False,constant='pi'):
     alternate=folder/f'{constant}-{count}.mpt'
     return alternate if alternate.exists() else preferred
 
+def disk_budget(folder, output, scratch, native, free=None):
+    """Native output is staged on the scratch volume before publication."""
+    folder = Path(folder).resolve()
+    jobs = locations.jobs_for(folder) if native else folder / 'native-output'
+    staging = jobs.parent
+    split = staging != folder and staging.stat().st_dev != folder.stat().st_dev
+    free = shutil.disk_usage(folder).free if free is None else free
+    peak = output + scratch
+    needed = output if split else peak
+    if free < needed + DISK_RESERVE:
+        raise OSError(f'Not enough free disk space in {folder}. Need {gib_text(needed)} GiB plus 2 GiB reserve, have {gib_text(free)} GiB.')
+    staging_free = shutil.disk_usage(staging).free if split else free
+    if staging_free < peak + DISK_RESERVE:
+        raise OSError(f'Not enough free disk space for staging and scratch in {staging}. Need {gib_text(peak)} GiB plus 2 GiB reserve, have {gib_text(staging_free)} GiB.')
+    return dict(freeDiskBytes=free, scratchFreeBytes=staging_free, separateVolumes=split,
+                peakDiskBytes=peak + (output if split else 0))
+
+
 def plan(count,folder,available,method='auto',mode='auto',memory_mib=0,free=None,low_disk=False,constant='pi'):
     count=digit_count(count);folder=Path(folder).resolve()
     if mode not in ('auto','ram','disk'):raise ValueError('Unknown memory strategy')
@@ -51,15 +70,15 @@ def plan(count,folder,available,method='auto',mode='auto',memory_mib=0,free=None
     # The reduced formula's native dry-run reports 269 GiB scratch at 62.83B.
     # Use 4.65 bytes/digit plus fixed headroom, not an optimistic peak guess.
     scratch=((count*465+99)//100+128*MIB if low_disk and constant=='pi' else int(count*10+128*MIB)) if disk else 0
-    disk_needed=output+scratch
-    free=shutil.disk_usage(folder).free if free is None else free
-    if free<disk_needed+DISK_RESERVE:raise OSError(f'Not enough free disk space: {"reduced Chudnovsky + packed YCD" if low_disk and constant=="pi" else "packed native output" if low_disk else "this run"} needs up to {gib_text(disk_needed)} GiB for output and temporary blocks, plus the 2 GiB reserve; {gib_text(free)} GiB is available.')
+    space=disk_budget(folder,output,scratch,native,free)
     return {'digits':count,'constant':constant,'reducedFormula':low_disk and constant=='pi','mode':'disk' if disk else 'ram','availableBytes':available,'estimatedBytes':required,
-            'ramBudgetBytes':budget,'scratchLimitBytes':scratch,'outputBytes':output,'peakDiskBytes':disk_needed,
-            'freeDiskBytes':free,'diskReserveBytes':DISK_RESERVE,'requiresElevation':disk and os.name=='nt',
+            'ramBudgetBytes':budget,'scratchLimitBytes':scratch,'outputBytes':output,**space,
+            'diskReserveBytes':DISK_RESERVE,'requiresElevation':disk and os.name=='nt',
             'memoryMiB':int(memory_mib),'requestedMode':mode,'lowDisk':low_disk,'outputFormat':'ycd' if low_disk else 'text'}
 
 def checked_job(work,root):
+    if Path(work).absolute()!=Path(work).resolve() or Path(root).absolute()!=Path(root).resolve():
+        raise ValueError('Redirected scratch paths are not allowed')
     work=Path(work).resolve();root=Path(root).resolve()
     if work.parent!=root or not re.fullmatch(r'run-\d+-[a-f0-9]{8}',work.name):raise ValueError('Scratch path is outside the owned job directory')
     return work
@@ -68,7 +87,7 @@ def cleanup(work,root,remove_output=False):
     work=checked_job(work,root)
     scratch=work/'swap'
     if scratch.exists():
-        if scratch.is_symlink() or not scratch.resolve().is_relative_to(work):raise ValueError('Scratch path is not contained in its job')
+        if scratch.resolve()!=scratch or scratch.is_symlink():raise ValueError('Scratch path is not contained in its job')
         for attempt in range(24):
             try:shutil.rmtree(scratch);break
             except FileNotFoundError:
@@ -116,8 +135,8 @@ def prune_cache(folder,keep=(),quota=CACHE_LIMIT):
 
 def cleanup_abandoned(folder):
     """Only new, explicitly owned scratch jobs; never digit caches or other files."""
-    root=Path(folder).resolve()/'native-output'
-    if not root.exists():return
+    root=locations.jobs_for(folder)
+    if not root.exists() or root.resolve()!=root:return
     for work in root.glob('run-*'):
         marker=work/'job.json'
         try:

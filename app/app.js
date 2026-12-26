@@ -6,8 +6,8 @@ const fmt=n=>Math.round(n).toLocaleString('en-US');
 const palette=['#ef5350','#ff9e40','#f6d85d','#78cb70','#39bba0','#42b9d5','#5486e8','#a67ce8','#e578b3','#e4e7ee'];
 function syncNumberOptions(){
  const constant=targetConstant();
- for(const option of $('engineSelect').options)if(['chudnovsky','tachuspi','compact'].includes(option.value))option.disabled=constant!=='pi';
- if($('engineSelect').selectedOptions[0]?.disabled)$('engineSelect').value='auto';
+ for(const option of $('engineSelect').options)if(['chudnovsky','tachuspi','compact','cuda','webgpu'].includes(option.value))option.disabled=constant!=='pi';
+ if($('engineSelect').selectedOptions[0]?.disabled)$('engineSelect').selectedIndex=0;
  const packed=$('engineSelect').querySelector('[value="ycruncher-low"]');if(packed)packed.textContent=constant==='pi'?'Reduced disk · Chudnovsky + packed YCD':'Native · packed YCD output';
 }
 const state={constant:'pi',constantsSupported:false,count:0,token:'',view:'digits',searchMode:'digits',scheme:'mod26',alignment:0,rule:'threshold',cols:200,
@@ -59,6 +59,7 @@ function readComputeCount(){
 function resourceText(plan){
  const mib=n=>Math.ceil(n/1048576).toLocaleString('en-US')+' MiB',gib=n=>(n/1073741824).toFixed(2)+' GiB';
  if(plan.mode==='cache')return'Already cached · no new calculation or temporary files.';
+ if(plan.separateVolumes)return 'On the calculations drive: '+gib(plan.outputBytes)+'\nOn the work drive: '+gib(plan.outputBytes+plan.scratchLimitBytes)+'\nPlus 2 GiB free on each drive.'+(plan.requiresElevation?'\nWindows approval required.':'');
  if(plan.method==='tachuspi')return'TachusPI · packed output\nRAM budget: '+mib(plan.ramBudgetBytes)+'\n'+(plan.mode==='disk'?'Trial disk budget: ':'Saved digits: ')+gib(plan.peakDiskBytes)+' + 2 GiB reserve.\n'+plan.message;
  if(plan.method==='compact')return plan.message+'\nRAM required: '+gib(plan.estimatedBytes)+' · budget '+mib(plan.ramBudgetBytes)+'\nCurrent RAM fits up to '+fmt(plan.compactMaxDigitsForRam||0)+' compact digits.';
  if(plan.lowDisk)return'Reduced Chudnovsky · direct packed YCD output\nSaved digits: '+gib(plan.outputBytes)+' (no text expansion)\nConservative disk budget: '+gib(plan.peakDiskBytes)+' + 2 GiB reserve.\nSlower arithmetic; exact output verification retained.';
@@ -76,13 +77,13 @@ async function refreshPlan(){
 }
 function engineChanged(){
  const compact=$('engineSelect').value==='compact';$('compactVerification').hidden=!compact;
- if(compact){
+ if(compact||$('engineSelect').value==='cuda'){
   if(!state.compactActive)state.memoryModeBeforeCompact=$('memoryMode').value;
   state.compactActive=true;$('memoryMode').value='ram';
  }else if(state.compactActive){
   $('memoryMode').value=state.memoryModeBeforeCompact||'auto';state.compactActive=false;delete state.memoryModeBeforeCompact;
  }
- $('memoryMode').disabled=compact||state.computing;
+ $('memoryMode').disabled=state.compactActive||state.computing;
  void refreshPlan();
 }
 function useRamAwareAuto(){
@@ -273,8 +274,13 @@ async function readStatus(initial=false){
  try{
   const status=await api('status');state.token=status.token;state.maxDigits=status.maxDigits;const wasBusy=state.computing;state.computing=status.busy;state.constantsSupported=Array.isArray(status.constants);
   if(initial&&status.constant){$('constantSelect').value=status.busy?(status.targetConstant||status.constant):status.constant;syncNumberOptions();}
+  $('foldersBtn').disabled=status.busy;
+  const gpu=['cuda','webgpu'].includes($('engineSelect').value);
+  const note=$('deviceNote');
+  note.textContent=status.busy?'':status.fallback?'CPU fallback · '+status.fallback:status.method==='cuda'?'CUDA terms · '+(status.accelerator?.name||'PyTorch')+' · GMP arithmetic':status.method==='webgpu'?'WebGPU terms · BigInt arithmetic':gpu?'Parallel π coefficients with exact CPU arithmetic. Falls back to CPU if unavailable.':'';
+  note.hidden=!note.textContent;
   $('generateSection').classList.toggle('computing',status.busy);
-  for(const id of ['digitCount','constantSelect','engineSelect','memoryMode','forceCompute'])$(id).disabled=status.busy||(id==='memoryMode'&&$('engineSelect').value==='compact');
+  for(const id of ['digitCount','constantSelect','engineSelect','memoryMode','forceCompute'])$(id).disabled=status.busy||(id==='memoryMode'&&['compact','cuda'].includes($('engineSelect').value));
   $('computeBtn').disabled=!status.busy&&!!state.planBlocked;
   document.querySelectorAll('[data-count]').forEach(button=>button.disabled=status.busy);
   if(status.busy&&status.target)$('digitCount').value=status.target;
@@ -291,7 +297,7 @@ async function readStatus(initial=false){
    state.count=status.count;state.chunkKey='';state.chunk='';cache.clear();state.stats=null;
    state.matches=[];state.active=-1;renderNotebook();
    $('loadedCount').textContent=fmt(state.count);$('navEnd').textContent=fmt(state.count);$('canvasEmpty').hidden=state.count>0;
-   $('loadedMethod').textContent=status.method==='tachuspi'?'TachusPI / packed':status.method==='ycruncher-low'?'y-cruncher / packed':status.method==='compact'?'Compact exact / MPFR verified':status.method==='exact'?'Exact GMP / certified':status.method==='chudnovsky'?'Chudnovsky / GMP':status.method==='mpfr'?'Native MPFR':status.method==='ycruncher'?'y-cruncher / CPU':status.method==='browser'?'Chudnovsky / browser':status.method==='bundled'?'Verified bundled digits':'Imported digits';
+   $('loadedMethod').textContent=status.method==='cuda'?'CUDA + GMP':status.method==='webgpu'?'WebGPU + BigInt':status.method==='tachuspi'?'TachusPI / packed':status.method==='ycruncher-low'?'y-cruncher / packed':status.method==='compact'?'Compact exact / MPFR verified':status.method==='exact'?'Exact GMP / certified':status.method==='chudnovsky'?'Chudnovsky / GMP':status.method==='mpfr'?'Native MPFR':status.method==='ycruncher'?'y-cruncher / CPU':status.method==='browser'?'Chudnovsky / browser':status.method==='bundled'?'Verified bundled digits':'Imported digits';
    $('canvasTitle').textContent='Look closer.';$('loadedMethod').textContent=number.symbol+' · '+$('loadedMethod').textContent;
    $('canvasSubtitle').textContent=number.symbol+' · '+fmt(state.count)+' digits. Countless possibilities.';
    if(!initial&&wasBusy){state.matches=[];state.active=-1;toast(fmt(state.count)+' decimal places ready.');sfx('found');}
@@ -342,7 +348,17 @@ $('statsBtn').onclick=async()=>{
  }catch(e){$('statsContent').textContent=e.message;}
 };
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-$('captureBtn').onclick=()=>{canvas.toBlob(blob=>{if(blob)download(blob,'pi-explorer-'+state.view+'-'+Date.now()+'.png');},'image/png');sfx('bookmark');toast('Canvas saved as PNG.');};
+$('captureBtn').onclick=()=>canvas.toBlob(async blob=>{
+ if(!blob)return;
+ try{
+  if(!window.PiLocalApi&&(await api('locations')).exports){
+   const reader=new FileReader();
+   const png=await new Promise((resolve,reject)=>{reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(blob);});
+   const result=await api('save-capture',{png});toast('Saved '+result.file);
+  }else{download(blob,'pi-explorer-'+state.view+'-'+Date.now()+'.png');toast('Canvas saved as PNG.');}
+  sfx('bookmark');
+ }catch(error){toast(error.message);}
+},'image/png');
 $('bookmarkBtn').onclick=()=>{
  const {ch}=geometry();const index=Math.max(0,Math.floor((H*.4-state.ty)/(ch*state.scale))*state.cols);const b={constant:state.constant,view:state.view,digit:Math.min(state.count-1,unitsToDigit(index)),cols:state.cols,scale:state.scale,scheme:state.scheme,alignment:state.alignment,rule:state.rule};state.bookmarks.unshift(b);state.bookmarks=state.bookmarks.slice(0,20);savePrefs();sfx('bookmark');toast('View bookmarked at digit '+fmt(b.digit+1)+'.');renderNotebook();
 };
@@ -353,7 +369,63 @@ function renderNotebook(){
  state.bookmarks.forEach(b=>{const button=document.createElement('button');button.className='result-card';button.innerHTML='<div class="result-top"><strong></strong><small>⌑</small></div><p></p>';button.querySelector('strong').textContent='Digit '+fmt(b.digit+1);button.querySelector('p').textContent=NUMBERS[b.constant||'pi'].symbol+' · '+b.view.toUpperCase()+' · width '+b.cols;button.onclick=()=>{if((b.constant||'pi')!==state.constant){toast('This bookmark belongs to '+NUMBERS[b.constant||'pi'].symbol+'. Load that constant first.');return;}if(b.digit>=state.count){toast('Compute more digits to open this bookmark.');return;}state.cols=b.cols;state.scheme=b.scheme;state.alignment=b.alignment||0;state.rule=b.rule||'threshold';$('rowWidth').value=b.cols;$('textScheme').value=state.scheme;$('pairOffset').checked=state.alignment===1;$('pixelRule').value=state.rule;setView(b.view,false);flyTo(digitToUnits(b.digit),b.scale);sfx();};el.append(button);});
 }
 $('importBtn').onclick=()=>$('importInput').click();$('importInput').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(!window.PiLocalApi){const available=await api('status');if(file.size>available.maxInlineImportBytes)throw Error('This file exceeds the current RAM budget for inline import. Place pi-<count>.txt in the app data folder and reopen to load it without copying.');}toast('Reading digit file…');const result=await api('import',{constant:targetConstant(),digits:await file.text()});await pollStatus();toast(fmt(result.count)+' digits imported. Prefix checked; remainder supplied by your file.');}catch(e){toast(e.message);}e.target.value='';};
-$('exportBtn').onclick=async()=>{if(!state.count){toast('Compute digits first.');return;}try{if(window.PiLocalApi)download(new Blob([await api('export')],{type:'text/plain'}),state.constant+'-'+state.count+'-decimal-places.txt');else{const a=document.createElement('a');a.href='/api/export';a.download=state.constant+'-'+state.count+'-decimal-places.txt';a.click();}sfx();}catch(e){toast(e.message);}};
+$('storageControls').hidden=!!window.PiLocalApi;
+const folderFields=['data','scratch','exports'];
+$('foldersBtn').onclick=async()=>{
+ try{
+  const paths=await api('locations');
+  $('folderStatus').textContent='';
+  $('dataPath').placeholder=paths.defaultData;
+  for(const key of folderFields)$(key+'Path').value=paths[key];
+  if(paths.scratch===paths.data)$('scratchPath').value='';
+  $('foldersDialog').showModal();
+  for(const key of folderFields){
+   const input=$(key+'Path');
+   input.scrollLeft=input.scrollWidth;
+  }
+ }catch(error){toast(error.message);}
+};
+$('resetFolders').onclick=()=>{for(const key of folderFields)$(key+'Path').value='';};
+for(const button of document.querySelectorAll('[data-pick]'))button.onclick=async()=>{
+ button.disabled=true;
+ try{
+  const result=await api('choose-folder',{});
+  if(result.folder)$(button.dataset.pick).value=result.folder;
+ }catch(error){$('folderStatus').textContent=error.message;}finally{button.disabled=false;}
+};
+$('foldersForm').onsubmit=async event=>{
+ event.preventDefault();
+ $('saveFolders').disabled=true;
+ try{
+  const settings=Object.fromEntries(folderFields.map(key=>[key,$(key+'Path').value.trim()]));
+  await api('locations',settings);
+  $('foldersDialog').close();
+  if(statusPollPromise)await statusPollPromise;
+  await pollStatus();await refreshPlan();
+  toast('Storage folders saved.');
+ }catch(error){$('folderStatus').textContent=error.message;}finally{$('saveFolders').disabled=false;}
+};
+$('exportBtn').onclick=async()=>{
+ if(!state.count){toast('Compute digits first.');return;}
+ const name=state.constant+'-'+state.count+'-decimal-places.txt';
+ try{
+  if(window.PiLocalApi){
+   let handle;
+   if(window.showSaveFilePicker){
+    try{handle=await window.showSaveFilePicker({suggestedName:name});}
+    catch(error){if(error.name==='AbortError')return;}
+   }
+   const blob=new Blob([await api('export')],{type:'text/plain'});
+   if(handle){const stream=await handle.createWritable();await stream.write(blob);await stream.close();}
+   else download(blob,name);
+  }else{
+   const result=await api('save-export',{});
+   if(result.download){const a=document.createElement('a');a.href='/api/export';a.download=name;a.click();}
+   else toast('Saved '+result.file);
+  }
+  sfx();
+ }catch(error){toast(error.message);}
+};
 $('quitBtn').onclick=async()=>{try{if(state.job)await api('search/cancel',{id:state.job});state.shuttingDown=true;await api('shutdown',{});$('guideDialog').close();toast('Local engine stopped. Close this window; use Start Pi Explorer to reopen.');$('footerStatus').textContent='LOCAL ENGINE STOPPED';}catch(e){toast(e.message);}};
 document.addEventListener('keydown',e=>{
  if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)||document.querySelector('dialog[open]'))return;

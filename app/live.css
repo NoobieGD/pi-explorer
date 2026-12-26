@@ -32,3 +32,15 @@
 .compact-verification p{margin:0 0 7px;white-space:pre-line}.compact-verification p:last-child{margin-bottom:0}
 .compact-verification button{border:1px solid #78603a;border-radius:3px;padding:6px;color:#e0c17f;width:100%;font:9px var(--mono);margin-bottom:8px}
 .compute-section.computing #compactVerification{display:none}
+
+#storageControls:not([hidden]),#foldersForm>div{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0 14px}
+#storageControls :is(a,button){padding:0;font:10px var(--mono);color:var(--gold);text-decoration:none}
+#storageControls a{color:#a7b2c7}#storageControls :is(a,button):hover{text-decoration:underline}
+#deviceNote,#folderStatus{font:10px/1.6 var(--mono);color:var(--gold);overflow-wrap:anywhere}
+#foldersDialog{width:min(580px,94vw);max-height:92vh;overflow:auto}
+#foldersDialog h2{font-size:28px}#foldersForm{margin-top:22px}
+#foldersForm label{font:12px var(--mono);color:#c3ccda}
+#foldersForm input{flex:1;min-width:0;background:#0b0e16;color:var(--fg);border:1px solid #485067;border-radius:4px;padding:10px;font:12px var(--mono)}
+#foldersForm button{padding:10px;border:1px solid #485067;border-radius:4px;font:12px var(--mono)}
+#foldersForm button:hover{border-color:var(--gold)}#foldersForm #saveFolders{background:var(--gold);color:var(--bg)}
+#foldersForm .folder-actions{margin:22px 0 0}

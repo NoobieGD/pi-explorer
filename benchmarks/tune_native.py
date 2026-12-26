@@ -2,24 +2,26 @@
 import sys,os,time,json,secrets,re,statistics,platform
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+import locations
+PATHS = locations.read()
 import engine,resource_plan,native_runner
 from storage import atomic_write
 from digit_store import DigitStore
 
 def job(count,label,options,deadline,memory=128,mode='disk'):
-    root=ROOT/'data/native-output';work=root/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
-    plan=engine.computation_plan(count,ROOT/'data','ycruncher',mode,memory)
+    root=PATHS.jobs;work=root/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
+    plan=engine.computation_plan(count,PATHS.data,'ycruncher',mode,memory)
     item={'digits':count,'label':label,'ownerPid':os.getpid(),'plan':plan,'options':options,'deadline':deadline}
     atomic_write(work/'job.json',json.dumps({'owner':'Pi Explorer scratch v1','ownerPid':os.getpid()}));atomic_write(work/'request.json',json.dumps(item));return work
 
 def main():
     from native_install import require_native
     require_native(engine.YCRUNCHER)
-    (ROOT/'data').mkdir(exist_ok=True)
+    PATHS.prepare()
     import argparse
     parser=argparse.ArgumentParser();parser.add_argument('--check',action='store_true');args=parser.parse_args()
     if args.check:
-        engine.computation_plan(25_000_000,ROOT/'data','ycruncher','disk',128)
+        engine.computation_plan(25_000_000,PATHS.data,'ycruncher','disk',128)
         print('Tuning preflight passed. No calculation started.');return
     candidates=[('legacy-HD',{'ioProfile':'legacy'}),('SSD-all',{'ioProfile':'ssd'})]
     # These sets come from this machine's native topology; no system affinity changes.
@@ -47,7 +49,7 @@ def main():
     except KeyboardInterrupt:(batch/'cancel').touch();raise
     finally:
         if isinstance(process,native_runner.ElevatedProcess):process.close()
-    results=[];reference_path=ROOT/'data/pi-200000000.txt'
+    results=[];reference_path=PATHS.data/'pi-200000000.txt'
     reference=DigitStore(reference_path) if reference_path.is_file() else engine.compute_constant(100000,'pi','mpfr').encode('ascii')
     try:
         for work in jobs:
@@ -63,7 +65,7 @@ def main():
                     assert all(computed[i:min(compared,i+4194304)]==reference[i:min(compared,i+4194304)] for i in range(0,compared,4194304))
                     row.update(comparisonDigits=compared,comparisonPassed=True)
                 finally:computed.close()
-            resource_plan.cleanup(work,ROOT/'data/native-output',remove_output=True);row['scratchRemoved']=not (work/'swap').exists();results.append(row)
+            resource_plan.cleanup(work,PATHS.jobs,remove_output=True);row['scratchRemoved']=not (work/'swap').exists();results.append(row)
     finally:
         if isinstance(reference,DigitStore):reference.close()
     medians={name:statistics.median(r['nativeSeconds'] for r in results if r['name']==name and r['status']=='completed') for name,_ in candidates if any(r['name']==name and r['status']=='completed' for r in results)}
@@ -71,8 +73,8 @@ def main():
     supported={name:options for name,options in candidates if name.startswith('SSD') and name in medians}
     best=min(supported,key=lambda name:wall_medians[name]) if supported else None
     if best and 'SSD-all' in medians and wall_medians[best]>=wall_medians['SSD-all']*.95:best='SSD-all'
-    if best:atomic_write(ROOT/'data/performance-profile.json',json.dumps({'disk':supported[best],'ram':{},'tunedThroughDigits':25_000_000,'cpuSignature':{'processor':platform.processor(),'logicalCores':os.cpu_count()}}))
+    if best:atomic_write(PATHS.data/'performance-profile.json',json.dumps({'disk':supported[best],'ram':{},'tunedThroughDigits':25_000_000,'cpuSignature':{'processor':platform.processor(),'logicalCores':os.cpu_count()}}))
     target=results[-1];report={'runs':results,'medianNativeSeconds':medians,'medianVerifiedWallSeconds':wall_medians,'selectedDiskProfile':best,'targetDigits':1_000_000_000,'targetSeconds':30,'targetMet':False,'nativeDeadlineMet':target['status']=='completed' and target.get('wallSeconds',1e9)<30,'targetAttempt':target,'scope':'Native calculation, decimal output, verification and scratch cleanup. Full app ready time is not measured by this tuner.'}
-    atomic_write(ROOT/'benchmarks/fastest-native.json',json.dumps(report,indent=2));print(json.dumps({'medians':medians,'selected':best,'billionAttempt':target['status'],'targetMet':report['targetMet']},indent=2),flush=True)
+    atomic_write(PATHS.data/'fastest-native.json',json.dumps(report,indent=2));print(json.dumps({'medians':medians,'selected':best,'billionAttempt':target['status'],'targetMet':report['targetMet']},indent=2),flush=True)
 
 if __name__=='__main__':main()

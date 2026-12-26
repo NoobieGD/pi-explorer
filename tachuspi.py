@@ -26,14 +26,11 @@ def plan(count,folder,available,mode='auto',memory_mib=0,free=None):
     # 25M/32MiB test: ~4.012 bytes/digit native peak. 4.2 plus fixed
     # headroom is a trial allocation budget, NOT a proven asymptotic bound.
     scratch=(count*42+9)//10+128*resources.MIB if disk else 0
-    peak=output+scratch
-    free=shutil.disk_usage(folder).free if free is None else free
-    if free<peak+resources.DISK_RESERVE:
-        raise OSError(f'TachusPI trial budget needs {resources.gib_text(peak)} GiB plus 2 GiB reserve; {resources.gib_text(free)} GiB is available. Large-run completion is not verified.')
+    space=resources.disk_budget(folder,output,scratch,True,free)
     return {'digits':count,'method':'tachuspi','mode':'disk' if disk else 'ram',
             'availableBytes':available,'estimatedBytes':required,'ramBudgetBytes':budget,
             'memoryMiB':int(memory_mib),'requestedMode':mode,'scratchLimitBytes':scratch,
-            'outputBytes':output,'peakDiskBytes':peak,'freeDiskBytes':free,
+            'outputBytes':output,**space,
             'diskReserveBytes':resources.DISK_RESERVE,'requiresElevation':False,
             'outputFormat':'mpt','packedOutput':True,'launchable':True,
             'experimental':True,'storageBoundVerified':False,
@@ -64,7 +61,7 @@ def compute_file(count,folder,progress=None,options=None,cancelled=None,on_nativ
     from digit_store import DigitStore
     options=options or {};folder=Path(folder).resolve()
     admission=plan(count,folder,engine.available_memory(),options.get('storageMode','auto'),options.get('memoryMiB',0))
-    work=folder/'native-output'/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
+    work=resources.locations.jobs_for(folder)/f'run-{count}-{secrets.token_hex(4)}';work.mkdir(parents=True)
     atomic_write(work/'job.json',json.dumps({'owner':'Pi Explorer scratch v1','ownerPid':os.getpid(),'engine':'tachuspi'}))
     swap=work/'swap';swap.mkdir();output=work/'Pi - Dec.mpt';logfile=work/'console.log'
     native=Progress(count);proc=None;reader=None;sampler=None;success=False
@@ -89,7 +86,7 @@ def compute_file(count,folder,progress=None,options=None,cancelled=None,on_nativ
             if now-last_disk>.25:
                 disk_bytes=resources.job_bytes(work);last_disk=now
                 if shutil.disk_usage(work).free<admission['diskReserveBytes']:raise OSError('Stopped to preserve 2 GiB of free disk space')
-                limit=admission['peakDiskBytes'] if admission['mode']=='disk' else admission['outputBytes']+128*resources.MIB
+                limit=admission['scratchLimitBytes']+admission['outputBytes'] if admission['mode']=='disk' else admission['outputBytes']+128*resources.MIB
                 if disk_bytes>limit:raise OSError('TachusPI exceeded its trial disk budget. The previous dataset is unchanged.')
             if now-last_publish>.25:
                 sequence+=1
@@ -126,4 +123,4 @@ def compute_file(count,folder,progress=None,options=None,cancelled=None,on_nativ
         if sampler:sampler.close()
         if proc and proc.stdout:proc.stdout.close()
         logfile.write_bytes(native.transcript_tail())
-        resources.cleanup(work,folder/'native-output',remove_output=not success)
+        resources.cleanup(work,resources.locations.jobs_for(folder),remove_output=not success)

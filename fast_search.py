@@ -39,7 +39,9 @@ try:
     _DLL.pi_scan.restype=c.c_uint64
     _DLL.pi_shape.argtypes=[c.c_void_p,c.c_uint64,c.c_uint64,c.c_uint64,c.POINTER(c.c_uint64),c.c_char_p,c.c_uint64,c.c_uint64,c.c_uint64,c.c_uint64,c.c_int,c.POINTER(c.c_uint64),c.c_uint64]
     _DLL.pi_shape.restype=c.c_uint64
-except OSError as exc:LOAD_ERROR=str(exc)
+except (OSError,AttributeError) as exc:
+    _DLL=None
+    LOAD_ERROR=str(exc)
 
 class Buffer(c.Structure):
     _fields_=[('buf',c.c_void_p),('obj',c.c_void_p),('len',c.c_ssize_t),('itemsize',c.c_ssize_t),

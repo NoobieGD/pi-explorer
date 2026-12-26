@@ -19,6 +19,9 @@ engine for large runs; the browser engine does not support disk-backed math.
 It cannot run Windows y-cruncher, GMP, or MPFR executables. Native desktop
 computation remains faster. Browser speed varies with hardware and browser.
 
+Select WebGPU + BigInt for experimental parallel pi coefficients. Browser
+workers test the available adapter, validate integer results and retry on CPU
+if WebGPU is missing or fails. Export opens a save dialog when supported.
 The app saves preferences and the last dataset in browser storage when that
 storage is available. Blocking storage does not block computation or search.
 Field guide / Restore bundled digits returns to the included 5 million.

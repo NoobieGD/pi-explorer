@@ -4,7 +4,7 @@ const NUMBER_INFO={"pi": {"label": "Pi", "symbol": "π", "integer": 3, "prefix":
 const PI_PREFIX='14159265358979323846264338327950288419716939937510';
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
 function isqrt(n){if(n<0n)throw Error('Negative square root');if(n<2n)return n;let x=1n<<BigInt(Math.ceil(n.toString(2).length/2));for(;;){const y=(x+n/x)>>1n;if(y>=x)return x;x=y;}}
-function computePi(count,progress=()=>{}){
+function computePi(count,progress=()=>{},series=null){
  if(!Number.isSafeInteger(count)||count<1)throw Error('Enter a positive count this browser can represent exactly. Use the desktop native engine for larger counts.');
  const n=count+32,terms=Math.floor(n/14)+1,C=640320n**3n/24n;let completed=0,next=0;
  function split(a,b){
@@ -12,10 +12,102 @@ function computePi(count,progress=()=>{}){
    if(++completed>=next){progress(.03+.6*completed/terms,'Chudnovsky · binary splitting');next=completed+Math.max(1,Math.floor(terms/32));}return[p,q,t];}
   const m=Math.floor((a+b)/2),[p1,q1,t1]=split(a,m),[p2,q2,t2]=split(m,b);return[p1*p2,q1*q2,t1*q2+p1*t2];
  }
- const [,q,t]=split(0,terms);progress(.69,'Computing exact integer square root');const root=isqrt(10005n*10n**BigInt(2*n));progress(.87,'Final division and decimal conversion');
+ const [,q,t]=series||split(0,terms);progress(.69,'Computing exact integer square root');const root=isqrt(10005n*10n**BigInt(2*n));progress(.87,'Final division and decimal conversion');
  const raw=(q*426880n*root/t).toString(),digits=raw.slice(1,count+1);
  if(raw.length!==n+1||!digits.startsWith(PI_PREFIX.slice(0,Math.min(50,count))))throw Error('Pi verification failed');
  return digits;
+}
+// WebGPU works on unsigned 32-bit lanes. Each vec2 is a little-endian 64-bit
+// product. All unbounded products, carries and the final division stay in BigInt.
+const seriesShader=`
+@group(0) @binding(0) var<storage, read_write> result: array<vec2<u32>>;
+@group(0) @binding(1) var<uniform> first: u32;
+fn product(x:u32,y:u32)->vec2<u32>{
+ let a=x&65535u; let b=x>>16u; let c=y&65535u; let d=y>>16u;
+ let low=a*c;
+ let mid=b*c+(low>>16u);
+ let carry=a*d+(mid&65535u);
+ return vec2<u32>((carry<<16u)|(low&65535u), b*d+(mid>>16u)+(carry>>16u));
+}
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id:vec3<u32>){
+ let j=id.x*3u;
+ if(j>=arrayLength(&result)){return;}
+ let k=first+id.x;
+ let linear=product(545140134u,k);
+ let lo=linear.x+13591409u;
+ result[j]=product(6u*k-5u,2u*k-1u);
+ result[j+1u]=product(k,k);
+ result[j+2u]=vec2<u32>(lo,linear.y+select(0u,1u,lo<linear.x));
+}`;
+
+async function gpuSeries(terms,progress){
+ if(!globalThis.navigator?.gpu || typeof BigUint64Array==='undefined' || new Uint8Array(new Uint32Array([1]).buffer)[0]!==1)
+  throw Error('WebGPU unavailable');
+ if(terms>Math.floor(0xffffffff/6))throw Error('Use BigInt for this term range');
+ const adapter=await navigator.gpu.requestAdapter();
+ if(!adapter)throw Error('No WebGPU adapter');
+ const device=await adapter.requestDevice();
+ try{
+  const limits=device.limits;
+  const capacity=Math.min(65536,limits.maxComputeWorkgroupsPerDimension*64,
+   Math.floor(Math.min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/24));
+  if(!capacity||limits.maxComputeInvocationsPerWorkgroup<64||limits.maxComputeWorkgroupSizeX<64)throw Error('WebGPU limits too low');
+  const module=device.createShaderModule({code:seriesShader});
+  const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
+  const out=device.createBuffer({size:capacity*24,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+  const read=device.createBuffer({size:capacity*24,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+  const first=device.createBuffer({size:4,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  const C=640320n**3n/24n;
+  const merge=([p,q,t],[u,v,w])=>[p*u,q*v,t*v+p*w];
+  async function splitGPU(a,b){
+   if(b-a>capacity){
+    const m=Math.floor((a+b)/2);
+    return merge(await splitGPU(a,m),await splitGPU(m,b));
+   }
+   const size=(b-a)*24;
+   const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+    {binding:0,resource:{buffer:out,size}},{binding:1,resource:{buffer:first}}]});
+   device.queue.writeBuffer(first,0,new Uint32Array([a]));
+   const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+   pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil((b-a)/64));pass.end();
+   encoder.copyBufferToBuffer(out,0,read,0,size);device.queue.submit([encoder.finish()]);
+   await read.mapAsync(GPUMapMode.READ,0,size);
+   try{
+    const table=new BigUint64Array(read.getMappedRange(0,size));
+    // Check every transferred coefficient using polynomial recurrences.
+    const start=BigInt(a);
+    let pair=(6n*start-5n)*(2n*start-1n),square=start*start,linear=13591409n+545140134n*start;
+    let dp=24n*start-4n,ds=2n*start+1n;
+    function reduce(i,j){
+     if(j-i>1){const m=Math.floor((i+j)/2);return merge(reduce(i,m),reduce(m,j));}
+     const at=3*(i-a),x=table[at],y=table[at+1],z=table[at+2];
+     if(x!==pair||y!==square||z!==linear)throw Error('WebGPU arithmetic check failed');
+     pair+=dp;dp+=24n;square+=ds;ds+=2n;linear+=545140134n;
+     const k=BigInt(i),p=x*(6n*k-1n);
+     return [p,y*k*C,p*(i%2?-z:z)];
+    }
+    const result=reduce(a,b);
+    progress(.05+.56*b/terms,'WebGPU terms · BigInt splitting');
+    return result;
+   }finally{read.unmap();}
+  }
+  return merge([1n,1n,13591409n],await splitGPU(1,terms));
+ }finally{device.destroy();}
+}
+async function calculateDigits(count,constant,method,progress=()=>{}){
+ let fallback=null;
+ if(method==='webgpu'&&constant==='pi'&&Number.isSafeInteger(count)&&count>0){
+  try{
+   progress(.02,'Checking WebGPU support');
+   const series=await gpuSeries(Math.floor((count+32)/14)+1,progress);
+   return {digits:computePi(count,progress,series),method:'webgpu'};
+  }catch(error){
+   fallback=error.message||'WebGPU unavailable';
+   progress(.02,'Switching to CPU · '+fallback);
+  }
+ }
+ return {digits:computeConstant(count,constant,progress),method:'browser',fallback};
 }
 function computeConstant(count,constant='pi',progress=()=>{}){
  if(!NUMBER_INFO[constant])throw Error('Unknown constant');
@@ -86,7 +178,7 @@ async function statistics(digits){
  let sha256='Unavailable in this browser context';if(globalThis.crypto?.subtle){const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(digits));sha256=[...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('');}
  return{counts,entropy,chiSquare,longestRun:longest,sha256,count:n};
 }
-if(typeof module!=='undefined'&&module.exports)module.exports={computePi,computeConstant,NUMBER_INFO,isqrt,encodeLetters,encodeBits,findMatches,findShapes,statistics};
+if(typeof module!=='undefined'&&module.exports)module.exports={calculateDigits,computePi,computeConstant,NUMBER_INFO,isqrt,encodeLetters,encodeBits,findMatches,findShapes,statistics};
 if(typeof self!=='undefined'&&typeof self.postMessage==='function'){
  let digits='',constant='pi',derived=new Map(),jobs=new Map();
  const getData=(mode='digits',scheme='mod26',rule='threshold',alignment=0)=>{
@@ -114,7 +206,7 @@ if(typeof self!=='undefined'&&typeof self.postMessage==='function'){
   try{
    let result;
    if(cmd==='init'||cmd==='setDigits'){digits=args.digits;constant=args.constant||'pi';if(!NUMBER_INFO[constant])throw Error('Unknown constant');derived.clear();result={count:digits.length};}
-   else if(cmd==='compute'){const started=performance.now();const computed=computeConstant(args.count,args.constant||'pi',(progress,message)=>self.postMessage({type:'computeProgress',progress,message}));result={digits:computed,seconds:(performance.now()-started)/1000};}
+   else if(cmd==='compute'){const started=performance.now();const computed=await calculateDigits(args.count,args.constant||'pi',args.method,(progress,message)=>self.postMessage({type:'computeProgress',progress,message}));result={...computed,seconds:(performance.now()-started)/1000};}
    else if(cmd==='digits'){const data=getData(args.mode,args.scheme,args.rule,+args.alignment||0),start=Math.max(0,+args.start||0),count=Math.min(2000000,+args.count||10000);result={start,total:data.length,data:data.slice(start,start+count)};}
    else if(cmd==='tile'){
     const p=Object.fromEntries(Object.entries(args).map(([k,v])=>[k,['mode','scheme','rule'].includes(k)?v:+v]));

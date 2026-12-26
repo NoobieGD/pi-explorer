@@ -26,7 +26,7 @@
  async function useDigits(digits,method,seconds=0,constant='pi'){
   if(!NUMBERS[constant]||!digits.startsWith(NUMBERS[constant].prefix.slice(0,Math.min(50,digits.length))))throw Error('Constant prefix mismatch');
   await rpc(backend,'setDigits',{digits,constant});
-  Object.assign(status,{constant,integerPart:NUMBERS[constant].integer,count:digits.length,method,seconds,busy:false,progress:1,error:null,cancelled:false,message:'Ready to explore',datasetId:status.datasetId+1});
+  Object.assign(status,{constant,integerPart:NUMBERS[constant].integer,count:digits.length,method,seconds,fallback:null,busy:false,progress:1,error:null,cancelled:false,message:'Ready to explore',datasetId:status.datasetId+1});
   const key=cacheKey(constant,digits.length);dataCache.set(key,digits);
   while(dataCache.size>4){const oldest=[...dataCache.keys()].find(k=>k!==cacheKey('pi',SEED.length)&&k!==key);if(!oldest)break;dataCache.delete(oldest);}
   void storeCache(digits,method,constant);
@@ -40,7 +40,7 @@
   Object.assign(status,{constant:selected,integerPart:NUMBERS[selected].integer,count:digits.length,method:valid?saved.method:'bundled',message:valid?'Restored browser cache':'Verified bundled digits loaded'});
   if(valid)dataCache.set(cacheKey(selected,digits.length),digits);
  })();
- async function startCompute(count,force=false,constant='pi'){
+ async function startCompute(count,force=false,constant='pi',method='browser'){
   if(!NUMBERS[constant])throw Error('Unknown constant');
   if(status.busy)throw Error('A computation is already running.');
   if(!Number.isSafeInteger(count)||count<1)throw Error('Enter a positive exact count; use the desktop engine for larger runs.');
@@ -48,11 +48,12 @@
   const key=cacheKey(constant,count);
   if(dataCache.has(key)&&!force){await useDigits(dataCache.get(key),constant==='pi'&&count===SEED.length?'bundled':'browser',0,constant);return;}
   computer=makeWorker();attach(computer);const instance=computer;
-  computePromise=rpc(instance,'compute',{count,constant}).then(async result=>{
+  computePromise=rpc(instance,'compute',{count,constant,method}).then(async result=>{
    if(computer!==instance)return;
    const known=dataCache.get(key)||(constant==='pi'?SEED:null);
    if(known&&count<=known.length&&result.digits!==known.slice(0,count))throw Error('Computed digits disagree with cached digits of this constant.');
-   await useDigits(result.digits,'browser',result.seconds,constant);
+   await useDigits(result.digits,result.method,result.seconds,constant);
+   status.fallback=result.fallback||null;
   }).catch(error=>{if(computer===instance)Object.assign(status,{busy:false,error:error.message,message:'Computation failed'});}).finally(()=>{instance.terminate();if(computer===instance)computer=null;});
  }
  window.PiLocalApi={maxComputeDigits:null,ready,
@@ -63,7 +64,7 @@
    if(route==='tile')return rpc(backend,'tile',params);
    if(route==='stats')return rpc(backend,'stats');
    if(route==='export')return rpc(backend,'export');
-   if(route==='compute'){await startCompute(+body.count,!!body.force,body.constant||'pi');return{ok:true};}
+   if(route==='compute'){await startCompute(+body.count,!!body.force,body.constant||'pi',body.method);return{ok:true};}
    if(route==='cancel'){
     if(computer){const target=computer;computer=null;target.terminate();for(const [id,p] of pending)if(p.worker===target){pending.delete(id);p.reject(Error('Computation cancelled'));}}
     Object.assign(status,{busy:false,cancelled:true,progress:0,error:null,message:'Computation cancelled'});return{ok:true};

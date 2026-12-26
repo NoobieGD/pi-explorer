@@ -1,4 +1,4 @@
-param([ValidateSet('setup','start','test','scan','billion','tune','check')][string]$Action='start')
+param([ValidateSet('setup','start','test','scan','billion','tune','check','cuda')][string]$Action='start')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -67,6 +67,7 @@ try {
     Run-Python @('-c',"import numpy,gmpy2; print('Dependencies ready: NumPy',numpy.__version__,'gmpy2',gmpy2.version())")
     switch ($Action) {
         'setup' { Write-Host 'Setup complete. Open Start Pi Explorer.cmd.' }
+        'cuda' { Run-Python @((Join-Path $root 'cuda_terms.py'),'--select') }
         'check' { Run-Python @('-c',"import engine,constants,fast_search; print('Application imports OK')") }
         'start' { Run-Python @((Join-Path $root 'server.py')) }
         'test' { Run-Python @('-m','unittest','discover','-s','tests','-v') }

@@ -10,7 +10,7 @@ font=base64.b64encode((ROOT/'app/fonts/JetBrainsMono-Regular.woff2').read_bytes(
 css=css.replace('fonts/JetBrainsMono-Regular.woff2','data:font/woff2;base64,'+font)
 script="'use strict';\n"+(ROOT/'app/viewport.js').read_text(encoding='utf-8')+'\n'+(ROOT/'app/compute-live.js').read_text(encoding='utf-8')+'\n'+(ROOT/'app/app.js').read_text(encoding='utf-8')
 html=html.replace('<option value="compact">Compact exact · experimental (RAM)</option>','')
-html=re.sub(r'(<select id="engineSelect"[^>]*>).*?(</select>)',r'\1<option value="browser">Chudnovsky · browser worker</option>\2',html,flags=re.S)
+html=re.sub(r'(<select id="engineSelect"[^>]*>).*?(</select>)',r'\1<option value="browser">Chudnovsky · browser worker</option><option value="webgpu">WebGPU + BigInt · π (experimental)</option>\2',html,flags=re.S)
 engine=(ROOT/'portable/portable-engine.js').read_text(encoding='utf-8')
 bridge=(ROOT/'portable/portable-bridge.js').read_text(encoding='utf-8')
 seed=ROOT/'data/pi-5000000.txt'
@@ -36,12 +36,12 @@ html=html.replace('<link rel="stylesheet" href="live.css">','')
 html=html.replace('value="5000000" autocomplete="off"','value="1000000" autocomplete="off"')
 html=html.replace('step="1000000"','step="100000"')
 html=html.replace('<option value="auto">Auto · fastest available native engine</option><option value="ycruncher">y-cruncher · parallel CPU acceleration</option><option value="chudnovsky">Chudnovsky · native GMP</option><option value="mpfr">MPFR · independent comparison</option>',
- '<option value="browser">Chudnovsky · browser worker</option>')
+ '<option value="browser">Chudnovsky · browser worker</option><option value="webgpu">WebGPU + BigInt · π (experimental)</option>')
 html=html.replace('data-count="1000000">1M','data-count="250000">250K')
 html=html.replace('data-count="5000000" class="active">5M','data-count="500000">500K')
 html=html.replace('data-count="10000000">10M','data-count="1000000" class="active">1M')
 html=html.replace('<button data-count="100000000">100M</button>','').replace('<button data-count="1000000000">1B</button>','')
-for count in ('10000000000','100000000000','200000000000','1000000000000'):
+for count in ('10000000000','62831853071','100000000000','200000000000','1000000000000'):
  html=re.sub(r'<button data-count="'+count+r'">[^<]+</button>','',html)
 html=html.replace('NATIVE PRECISION ENGINE','BROWSER PRECISION ENGINE')
 html=html.replace('<div id="memoryControls"','<div hidden id="memoryControls"')
@@ -86,6 +86,9 @@ engine for large runs; the browser engine does not support disk-backed math.
 It cannot run Windows y-cruncher, GMP, or MPFR executables. Native desktop
 computation remains faster. Browser speed varies with hardware and browser.
 
+Select WebGPU + BigInt for experimental parallel pi coefficients. Browser
+workers test the available adapter, validate integer results and retry on CPU
+if WebGPU is missing or fails. Export opens a save dialog when supported.
 The app saves preferences and the last dataset in browser storage when that
 storage is available. Blocking storage does not block computation or search.
 Field guide / Restore bundled digits returns to the included 5 million.

@@ -3,6 +3,7 @@ import os,sys,time,json,subprocess,shutil,ctypes,re,threading
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
+import locations
 from storage import atomic_write
 from resource_plan import checked_job,cleanup,job_bytes,MIB,digit_count
 from live_progress import NativeProgress,ProcessSampler
@@ -60,6 +61,7 @@ def configuration(work,count,options,plan):
 
 def owner_alive(pid):
     global _owner_kernel
+    if pid<=0:return False
     if os.name!='nt':
         try:os.kill(pid,0);return True
         except OSError:return False
@@ -94,7 +96,8 @@ def command_for(exe,work,count,options,plan):
     return command
 
 def run(request_path):
-    work=checked_job(Path(request_path).parent,ROOT/'data/native-output')
+    job_root=locations.read(ROOT).jobs
+    work=checked_job(Path(request_path).parent,job_root)
     request=json.loads((work/'request.json').read_text());count=digit_count(request['digits']);plan=request['plan'];options=request.get('options',{})
     if plan['mode'] not in ('ram','disk'):raise ValueError('Invalid native job')
     if plan['mode']=='disk' and plan['ramBudgetBytes']<96*MIB:raise ValueError('Invalid native memory budget')
@@ -157,7 +160,7 @@ def run(request_path):
         if proc and proc.stdout and (not reader or not reader.is_alive()):proc.stdout.close()
         if sampler:sampler.close();sampler=None
         progress.set_phase('cleanup');publish()
-        try:cleanup(work,ROOT/'data/native-output',remove_output=result['status']!='completed')
+        try:cleanup(work,job_root,remove_output=result['status']!='completed')
         except OSError as error:result['cleanupWarning']=str(error)
         try:(work/'stdout.log').write_bytes(progress.transcript_tail())
         except OSError:pass
@@ -190,11 +193,12 @@ def launch(request_path,elevate=False):
     return ElevatedProcess(info.hProcess)
 
 def run_batch(request_path):
-    work=checked_job(Path(request_path).parent,ROOT/'data/native-output')
+    job_root=locations.read(ROOT).jobs
+    work=checked_job(Path(request_path).parent,job_root)
     request=json.loads(Path(request_path).read_text());jobs=request['jobs'];results=[]
     if not 1<=len(jobs)<=12:raise ValueError('Invalid benchmark batch size')
     for name in jobs:
-        job=checked_job(Path(name).parent,ROOT/'data/native-output')
+        job=checked_job(Path(name).parent,job_root)
         item=json.loads((job/'request.json').read_text())
         if item['ownerPid']!=request['ownerPid']:raise ValueError('Benchmark job owner mismatch')
         if (work/'cancel').exists() or not owner_alive(int(request['ownerPid'])):break
